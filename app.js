@@ -1,9 +1,18 @@
 if(!window.supabase||!window.CFG||CFG.url.includes('YOUR-')){document.body.textContent='Pastel Pages could not start. Check your connection and the values in config.js.';throw Error('setup')}
 const sb=supabase.createClient(CFG.url,CFG.key),$=s=>document.querySelector(s),main=$('main'),dlg=$('dialog');
 const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
-const box=$('#msg'),say=(t,ms=4000)=>{(dlg.open?dlg:document.body).append(box);box.textContent=t;clearTimeout(say.t);if(ms)say.t=setTimeout(()=>box.textContent='',ms)};
+const box=$('#msg'),say=(t,ms=4000)=>{if(box.textContent===t)return;(dlg.open?dlg:document.body).append(box);box.textContent=t;clearTimeout(say.t);if(ms)say.t=setTimeout(()=>box.textContent='',ms)};
 const run=async q=>{const result=await q;if(!result)throw Error('Supabase returned an empty response.');const{data,error}=result;if(error)throw error;return data};
-const guard=f=>async(...a)=>{try{await f(...a)}catch(e){say(e?.message||'Something went wrong. Please try again.',8000)}};
+const explain=e=>{
+  if(['42703','PGRST204','PGRST202'].includes(e?.code))return 'Supabase is missing the latest Pastel Pages database changes. Run the current setup.sql in the Supabase SQL Editor, then reload this page.';
+  if(['PGRST200','PGRST201'].includes(e?.code))return 'Supabase could not find a database relationship. Run the current setup.sql, then refresh the Supabase API schema cache and reload this page.';
+  if(e?.code==='42501')return 'Supabase denied this change. Restore the backup with its recovery code, and check that the current setup.sql policies have been run.';
+  if(e?.code==='23505'&&String(e?.constraint||'').includes('tags_user_id_name'))return 'That tag already exists. Choose a different name.';
+  if(e?.code==='23514'&&String(e?.constraint||'').includes('tags_name'))return 'Please enter a tag name between 1 and 40 characters.';
+  if(e?.code==='23505')return 'This item conflicts with an existing record.';
+  return e?.message||'Something went wrong. Please try again.';
+};
+const guard=f=>async(...a)=>{try{await f(...a)}catch(e){say(explain(e),8000)}};
 const bucket=()=>sb.storage.from('photos');
 let uid,M=[],T=[],Y=[],view='Home',f={q:'',tag:'',month:'',year:'',asc:false,layout:'masonry'},limit=40,list=[];
 const day=d=>new Date(d+'T12:00').toLocaleDateString(undefined,{dateStyle:'long'});
@@ -38,7 +47,7 @@ function showCode(c){
 let busy;
 const submit=async action=>{
   if(busy)return;busy=true;$('#signin').disabled=$('#signup').disabled=true;
-  try{await action()}catch(e){say(e.message,8000)}
+  try{await action()}catch(e){say(explain(e),8000)}
   finally{busy=false;$('#signin').disabled=$('#signup').disabled=false}
 };
 $('#signup').onclick=()=>submit(async()=>{const c=await run(sb.rpc('issue_code'));showCode(c);await showApp()});
@@ -65,7 +74,7 @@ async function put(file){
 function collectDetails(file,index,total){
   return new Promise(resolve=>{
     const preview=URL.createObjectURL(file),tagInputs=T.map(t=>`<label class="tag-choice"><input type="checkbox" value="${t.id}"><span style="--tag:${esc(t.color)}">${esc(t.name)}</span></label>`).join('');
-    dlg.innerHTML=`<div class="upload-head"><p class="eyebrow">A little note for this moment · ${index+1} of ${total}</p><h2>What should we remember?</h2></div><img class="upload-preview" src="${preview}" alt="Preview of ${esc(file.name)}"><p class="file-name">${esc(file.name)}</p><label class="field-label" for="newcaption">Caption or description</label><textarea id="newcaption" maxlength="4000" placeholder="The story behind this photo..."></textarea><h3>Add some tags</h3><div class="tag-choices">${tagInputs||'<p>Create tags from the Tags page first.</p>'}</div><div class="dialog-actions"><button id="saveupload">Save this memory</button><button id="cancelupload" class="soft">Cancel remaining photos</button></div>`;
+    dlg.innerHTML=`<div class="upload-head"><p class="eyebrow">A little note for this moment · ${index+1} of ${total}</p><h2>What should we remember?</h2></div><img class="upload-preview" src="${preview}" alt="Preview of ${esc(file.name)}"><p class="file-name">${esc(file.name)}</p><label class="field-label" for="newcaption">Caption or description</label><textarea id="newcaption" maxlength="4000" placeholder="The story behind this photo..."></textarea><section class="dialog-tag-section"><h3>Add a few tags <span>optional</span></h3><div class="tag-choices">${tagInputs||'<p>Create tags from the Tags page first.</p>'}</div></section><div class="dialog-actions"><button id="saveupload">Save this memory</button><button id="cancelupload" class="soft">Cancel</button></div>`;
     let settled=false;
     const finish=value=>{if(settled)return;settled=true;URL.revokeObjectURL(preview);dlg.onclose=closeDialog;dlg.close();resolve(value)};
     dlg.onclose=()=>{if(!settled){settled=true;URL.revokeObjectURL(preview);resolve(null)}closeDialog()};
@@ -91,7 +100,7 @@ async function add(files){
           memoryId=data.id;
           if(details.tags.length)await run(sb.from('memory_tags').insert(details.tags.map(tag_id=>({memory_id:data.id,tag_id,user_id:uid}))));
         }catch(e){if(memoryId)await run(sb.from('memories').delete().eq('id',memoryId));await run(bucket().remove([p.path,p.thumb]));throw e}
-      }catch(e){failed.push(file.name+': '+(e?.message||'Could not save this photo.'))}
+      }catch(e){failed.push(file.name+': '+explain(e))}
     }
     await load();
     say(failed.length?'Some photos were not saved. '+failed.join('; '):cancelled?'Photo selection cancelled.':'Your memories are tucked away safely ✨',failed.length?0:3500);
@@ -122,21 +131,30 @@ function render(){
     list=found();
     main.innerHTML=`<h1>All Memories</h1><div class="filters"><input id="q" placeholder="Search caption or date" value="${esc(f.q)}"> ${sel('year',[['','All years'],...years().map(y=>[y,y])],f.year)} ${sel('month',[['','All months'],...Array.from({length:12},(_,i)=>[String(i+1).padStart(2,'0'),new Date(2000,i).toLocaleString(undefined,{month:'long'})])],f.month)} ${sel('tag',[['','All tags'],...T.map(t=>[t.id,t.name])],f.tag)} ${sel('asc',[['','Newest first'],['1','Oldest first']],f.asc?'1':'')} ${sel('layout',layouts,f.layout)}</div><div id="results"><div class="${galleryClass()}">${cards(list.slice(0,limit))}</div>${list.length>limit?'<button id="more">Show more</button>':list.length?'':'<p>No memories match.</p>'}</div>`;
   }else if(view==='Tags'){
-    main.innerHTML=`<h1>Tags</h1><input id="tn" placeholder="New tag name" maxlength="40"><input id="tc" type="color" value="#c9a7d8"><button id="addtag">Create tag</button>`+T.map(t=>`<p data-t="${t.id}"><input class="name" value="${esc(t.name)}" maxlength="40"><input type="color" value="${esc(t.color)}"><button class="savetag">Save</button><button class="soft deltag">Delete</button></p>`).join('');
+    main.innerHTML=`<h1>Your little labels</h1><p class="page-intro">Make tags for the moments you want to find again.</p><section class="tag-manager"><h2>Create a tag</h2><div class="tag-create-row"><label for="tn">Tag name<input id="tn" placeholder="e.g. Sunday walks" maxlength="40"></label><label for="tc">Pick a color<input id="tc" type="color" value="#c9a7d8"></label><button id="addtag">＋ Create tag</button></div></section><div class="tag-list-heading"><h2>Your tags</h2><span>${T.length} ${T.length===1?'tag':'tags'}</span></div><div class="tag-list">${T.map(t=>`<article class="tag-edit-row" data-t="${t.id}"><span class="tag-swatch" style="--tag-color:${esc(t.color)}"></span><input class="name" aria-label="Tag name" value="${esc(t.name)}" maxlength="40"><input type="color" aria-label="Tag color" value="${esc(t.color)}"><button class="savetag soft">Save</button><button class="deltag remove-tag" aria-label="Delete ${esc(t.name)}">×</button></article>`).join('')||'<p class="empty-tags">Your tags will live here. Create one above to get started.</p>'}</div>`;
   }else main.innerHTML=`<h1>Make it yours</h1><section class="settings-card"><h2>Color story</h2><label class="setting-row"><span>Choose a theme</span>${sel('theme',themes,document.documentElement.dataset.theme)}</label><label class="setting-row"><span>Choose your font</span>${sel('font',fonts,document.documentElement.dataset.font)}</label><label class="setting-row"><span>Gallery style</span>${sel('layout',layouts,f.layout)}</label></section><section class="settings-card"><h2>Cloud backup</h2><p>Your memories and photos are saved to Supabase. Keep your recovery code safe to restore them on another device.</p><button id="newcode">Replace recovery code</button><button class="soft" id="out">Switch backup</button></section>`;
   sign();
 }
+const signedUrls=new Map();
+let signRequest=0;
 async function sign(){
   const imgs=[...main.querySelectorAll('img[data-p]')];if(!imgs.length)return;
-  const{data,error}=await bucket().createSignedUrls(imgs.map(i=>i.dataset.p),3600);
-  if(error)return say(error.message);
-  imgs.forEach((e,i)=>e.src=data[i].signedUrl);
+  const request=++signRequest,now=Date.now(),missing=[...new Set(imgs.map(i=>i.dataset.p).filter(path=>(signedUrls.get(path)?.expires||0)<now))];
+  if(missing.length){
+    let result;
+    try{result=await bucket().createSignedUrls(missing,3600)}catch(e){if(request===signRequest)say(explain(e),8000);return}
+    const{data,error}=result;
+    if(error){if(request===signRequest)say(explain(error),8000);return}
+    data?.forEach((item,i)=>{if(item?.signedUrl)signedUrls.set(missing[i],{url:item.signedUrl,expires:now+55*60*1000})});
+  }
+  if(request!==signRequest)return;
+  imgs.forEach(img=>{const result=signedUrls.get(img.dataset.p);if(result)img.src=result.url});
 }
 
 async function open(id){
   const m=list.find(x=>x.id===id);if(!m)return;
   const u=(await run(bucket().createSignedUrl(m.path,3600))).signedUrl;
-  dlg.innerHTML=`<img src="${u}" alt=""><textarea id="cap" placeholder="Caption" maxlength="4000">${esc(m.caption)}</textarea><input id="date" type="date" value="${m.taken_on}"><p>${T.map(t=>`<label style="border-bottom:4px solid ${esc(t.color)};margin-right:12px"><input type="checkbox" value="${t.id}" ${m.memory_tags.some(x=>x.tag_id===t.id)?'checked':''}> ${esc(t.name)}</label>`).join('')}</p><button id="prev">Previous</button><button id="next">Next</button><button id="save">Save</button><label class="btn soft">Replace image<input id="rep" type="file" accept="image/*" hidden></label><button class="soft" id="del">Delete</button><button class="soft" id="x">Close</button>`;
+  dlg.innerHTML=`<img src="${u}" alt=""><label class="field-label" for="cap">Caption</label><textarea id="cap" placeholder="Add a little story..." maxlength="4000">${esc(m.caption)}</textarea><div class="memory-details-grid"><label class="field-label" for="date">Date<input id="date" type="date" value="${m.taken_on}"></label><section class="dialog-tag-section"><h3>Tags <span>choose any</span></h3><div class="tag-choices">${T.map(t=>`<label class="tag-choice"><input type="checkbox" value="${t.id}" ${m.memory_tags.some(x=>x.tag_id===t.id)?'checked':''}><span style="--tag:${esc(t.color)}">${esc(t.name)}</span></label>`).join('')||'<p>No tags yet. Add some from Tags.</p>'}</div></section></div><div class="dialog-actions memory-actions"><div class="memory-navigation"><button id="prev" class="soft">← Previous</button><button id="next" class="soft">Next →</button></div><div class="memory-tools"><button class="soft" id="x">Close</button><label class="btn soft">Replace photo<input id="rep" type="file" accept="image/*" hidden></label><button class="remove-tag" id="del">Delete memory</button><button id="save">Save changes</button></div></div>`;
   const step=n=>guard(open)(list[(list.indexOf(m)+n+list.length)%list.length].id);
   dlg.step=step;$('#prev').onclick=()=>step(-1);$('#next').onclick=()=>step(1);$('#x').onclick=()=>dlg.close();
   const done=async()=>{dlg.close();await load();say('Saved')};
@@ -175,8 +193,8 @@ document.addEventListener('click',guard(async e=>{
   else if(t.dataset.id)await open(t.dataset.id);
   else if(t.id==='more'){limit+=40;render()}
   else if(t.id==='saveintro'){await run(sb.from('year_settings').upsert({user_id:uid,year:+f.year,intro:$('#intro').value}));await load();say('Saved')}
-  else if(t.id==='addtag'){await run(sb.from('tags').insert({user_id:uid,name:$('#tn').value.trim(),color:$('#tc').value}));await load()}
-  else if(t.classList.contains('savetag')){const[n,c]=t.parentNode.querySelectorAll('input');await run(sb.from('tags').update({name:n.value.trim(),color:c.value}).eq('id',row));await load();say('Saved')}
+  else if(t.id==='addtag'){const name=$('#tn').value.trim();if(!name)throw Error('Give your tag a name first.');await run(sb.from('tags').insert({user_id:uid,name,color:$('#tc').value}));await load();say('Tag added ✨')}
+  else if(t.classList.contains('savetag')){const[n,c]=t.parentNode.querySelectorAll('input');if(!n.value.trim())throw Error('A tag name cannot be empty.');await run(sb.from('tags').update({name:n.value.trim(),color:c.value}).eq('id',row));await load();say('Tag saved ✨')}
   else if(t.classList.contains('deltag')&&confirm('Delete this tag? Your photos stay.')){await run(sb.from('tags').delete().eq('id',row));await load()}
   else if(t.id==='newcode'&&confirm('Your old code will stop working.'))showCode(await run(sb.rpc('issue_code')));
   else if(t.id==='out'){await run(sb.auth.signOut());location.reload()}
@@ -203,6 +221,6 @@ async function initialize(){
     session=created.session;
   }
   if(await run(sb.rpc('ok')))await showApp();else $('#auth').hidden=false;
- }catch(e){$('#auth').hidden=false;say(e?.message||'Could not connect to Supabase. Check your project settings.',8000)}
+ }catch(e){$('#auth').hidden=false;say(explain(e)||'Could not connect to Supabase. Check your project settings.',8000)}
 }
 initialize();
