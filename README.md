@@ -1,6 +1,6 @@
 # Pastel Pages
-1. Create a Supabase project and run `setup.sql` in the SQL Editor.
-2. In Authentication, enable Email sign-in and set your site URL.
+1. Create a Supabase project and run `setup.sql` in the SQL Editor. It also migrates an existing Pastel Pages database without deleting its memories.
+2. In Supabase Authentication settings, enable anonymous sign-ins. Email sign-in is not used.
 3. Deploy this folder to Vercel with `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` set. For local use, edit `config.js` and run `python3 -m http.server`.
 
-Never use the service-role key. Recovery codes are stored only as hashes, so a lost code cannot be shown again; Settings can issue a new one while you are signed in.
+Never use the service-role key. Supabase stores the memories and photos; anonymous sign-in avoids email, and a recovery code restores the same backup on another device. Codes are stored only as hashes, so a lost code cannot be shown again; Settings can issue a replacement while the backup is open.

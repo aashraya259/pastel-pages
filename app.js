@@ -15,27 +15,28 @@ async function load(){
   const s=await run(sb.from('user_settings').select().maybeSingle());document.documentElement.dataset.theme=s?.theme||'strawberry';
   render();
 }
-async function start(){uid=(await run(sb.auth.getUser())).user.id;$('#auth').hidden=true;$('#app').hidden=false;history.replaceState({view},'');await load()}
+async function showApp(){uid=await run(sb.rpc('account_id'));$('#auth').hidden=true;$('#app').hidden=false;history.replaceState({view},'');await load()}
 
 function showCode(c){
-  dlg.innerHTML=`<h2>Your recovery code</h2><p>Save it now. You need it to sign in, and it will not be shown again.</p><h3>${c}</h3><button id="cp">Copy</button><button id="dl">Download</button><button class="soft" id="x">I saved it</button>`;
+  dlg.innerHTML=`<h2>Your recovery code</h2><p>Save it now. You need it to restore your backup, and it will not be shown again.</p><h3>${c}</h3><button id="cp">Copy</button><button id="dl">Download</button><button class="soft" id="x">I saved it</button>`;
   $('#cp').onclick=guard(async()=>{await navigator.clipboard.writeText(c);say('Copied')});
   $('#dl').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([c]));a.download='pastel-pages-recovery-code.txt';a.click()};
   $('#x').onclick=()=>{delete dlg.dataset.lock;dlg.close()};dlg.dataset.lock=1;dlg.showModal();
 }
-const auth=isNew=>guard(async()=>{
-  const cred={email:$('#email').value.trim(),password:$('#pass').value};
-  if(isNew&&cred.password.length<8)throw Error('Use at least 8 characters.');
-  const d=await run(isNew?sb.auth.signUp(cred):sb.auth.signInWithPassword(cred));
-  if(!d.session)return say('Confirm your email, then sign in and leave the code blank.',0);
-  if(!await run(sb.rpc('has_code')))showCode(await run(sb.rpc('issue_code')));
-  else{try{if(!await run(sb.rpc('verify_code',{c:$('#code').value})))throw Error('That recovery code did not match.')}catch(e){await sb.auth.signOut();throw e}}
-  await start();
-});
 let busy;
-const submit=isNew=>async()=>{if(busy)return;busy=true;$('#signin').disabled=$('#signup').disabled=true;await auth(isNew)();busy=false;$('#signin').disabled=$('#signup').disabled=false};
-$('#signup').onclick=submit(true);$('#signin').onclick=submit(false);
-$('#auth').onkeydown=e=>{if(e.key==='Enter'&&e.target.matches('input')){e.preventDefault();submit(false)()}};
+const submit=async action=>{
+  if(busy)return;busy=true;$('#signin').disabled=$('#signup').disabled=true;
+  try{await action()}catch(e){say(e.message,8000)}
+  finally{busy=false;$('#signin').disabled=$('#signup').disabled=false}
+};
+$('#signup').onclick=()=>submit(async()=>{const c=await run(sb.rpc('issue_code'));showCode(c);await showApp()});
+$('#signin').onclick=()=>submit(async()=>{
+  const c=$('#code').value.trim();
+  if(!c)throw Error('Enter your recovery code.');
+  if(!await run(sb.rpc('claim_code',{input_code:c})))throw Error('That recovery code did not match.');
+  $('#code').value='';await showApp();
+});
+$('#auth').onkeydown=e=>{if(e.key==='Enter'&&e.target.matches('input')){e.preventDefault();$('#signin').click()}};
 
 async function shrink(file){
   const i=await createImageBitmap(file),r=Math.min(1,500/Math.max(i.width,i.height)),c=document.createElement('canvas');
@@ -57,7 +58,7 @@ async function add(files){
     say(`Saving ${i+1} of ${files.length}`,0);
     try{
       const x=await exifr.parse(file,['DateTimeOriginal']).catch(()=>null),p=await put(file);
-      try{await run(sb.from('memories').insert({...p,taken_on:iso(x?.DateTimeOriginal instanceof Date&&!isNaN(x.DateTimeOriginal)?x.DateTimeOriginal:new Date())}))}
+      try{await run(sb.from('memories').insert({...p,user_id:uid,taken_on:iso(x?.DateTimeOriginal instanceof Date&&!isNaN(x.DateTimeOriginal)?x.DateTimeOriginal:new Date())}))}
       catch(e){await bucket().remove([p.path,p.thumb]);throw e}
     }catch(e){failed.push(file.name+': '+e.message)}
   }
@@ -89,7 +90,7 @@ function render(){
     main.innerHTML=`<h1>All Memories</h1><div class="filters"><input id="q" placeholder="Search caption or date" value="${esc(f.q)}"> ${sel('year',[['','All years'],...years().map(y=>[y,y])],f.year)} ${sel('month',[['','All months'],...Array.from({length:12},(_,i)=>[String(i+1).padStart(2,'0'),new Date(2000,i).toLocaleString(undefined,{month:'long'})])],f.month)} ${sel('tag',[['','All tags'],...T.map(t=>[t.id,t.name])],f.tag)} ${sel('asc',[['','Newest first'],['1','Oldest first']],f.asc?'1':'')} ${sel('layout',[['grid','Grid'],['timeline','Timeline']],f.layout)}</div><div id="results"><div class="${f.layout==='grid'?'grid':'timeline'}">${cards(list.slice(0,limit))}</div>${list.length>limit?'<button id="more">Show more</button>':list.length?'':'<p>No memories match.</p>'}</div>`;
   }else if(view==='Tags'){
     main.innerHTML=`<h1>Tags</h1><input id="tn" placeholder="New tag name" maxlength="40"><input id="tc" type="color" value="#c9a7d8"><button id="addtag">Create tag</button>`+T.map(t=>`<p data-t="${t.id}"><input class="name" value="${esc(t.name)}" maxlength="40"><input type="color" value="${esc(t.color)}"><button class="savetag">Save</button><button class="soft deltag">Delete</button></p>`).join('');
-  }else main.innerHTML=`<h1>Settings</h1><h2>Theme</h2>${sel('theme',[['strawberry','Strawberry Milk'],['lavender','Lavender Dreams'],['garden','Pastel Garden'],['midnight','Midnight Memories']],document.documentElement.dataset.theme)}<h2>Backup and recovery</h2><p>Changes are saved to your cloud account as you make them.</p><button id="newcode">Replace recovery code</button><button class="soft" id="out">Sign out</button>`;
+  }else main.innerHTML=`<h1>Settings</h1><h2>Theme</h2>${sel('theme',[['strawberry','Strawberry Milk'],['lavender','Lavender Dreams'],['garden','Pastel Garden'],['midnight','Midnight Memories']],document.documentElement.dataset.theme)}<h2>Cloud backup</h2><p>Your memories and photos are saved to Supabase. Keep your recovery code safe to restore them on another device.</p><button id="newcode">Replace recovery code</button><button class="soft" id="out">Switch backup</button>`;
   sign();
 }
 async function sign(){
@@ -110,7 +111,7 @@ async function open(id){
     if(!$('#date').value)throw Error('Choose a date.');
     const ids=[...dlg.querySelectorAll(':checked')].map(c=>c.value),old=m.memory_tags.map(t=>t.tag_id);
     await run(sb.from('memories').update({caption:$('#cap').value,taken_on:$('#date').value}).eq('id',id));
-    if(ids.length)await run(sb.from('memory_tags').upsert(ids.map(tag_id=>({memory_id:id,tag_id}))));
+    if(ids.length)await run(sb.from('memory_tags').upsert(ids.map(tag_id=>({memory_id:id,tag_id,user_id:uid}))));
     const gone=old.filter(t=>!ids.includes(t));if(gone.length)await run(sb.from('memory_tags').delete().eq('memory_id',id).in('tag_id',gone));
     await done();
   });
@@ -141,11 +142,11 @@ document.addEventListener('click',guard(async e=>{
   else if(t.dataset.id)await open(t.dataset.id);
   else if(t.id==='more'){limit+=40;render()}
   else if(t.id==='saveintro'){await run(sb.from('year_settings').upsert({user_id:uid,year:+f.year,intro:$('#intro').value}));await load();say('Saved')}
-  else if(t.id==='addtag'){await run(sb.from('tags').insert({name:$('#tn').value.trim(),color:$('#tc').value}));await load()}
+  else if(t.id==='addtag'){await run(sb.from('tags').insert({user_id:uid,name:$('#tn').value.trim(),color:$('#tc').value}));await load()}
   else if(t.classList.contains('savetag')){const[n,c]=t.parentNode.querySelectorAll('input');await run(sb.from('tags').update({name:n.value.trim(),color:c.value}).eq('id',row));await load();say('Saved')}
   else if(t.classList.contains('deltag')&&confirm('Delete this tag? Your photos stay.')){await run(sb.from('tags').delete().eq('id',row));await load()}
   else if(t.id==='newcode'&&confirm('Your old code will stop working.'))showCode(await run(sb.rpc('issue_code')));
-  else if(t.id==='out'){await sb.auth.signOut();location.reload()}
+  else if(t.id==='out'){await run(sb.auth.signOut());location.reload()}
 }));
 main.addEventListener('input',e=>{
   if(e.target.id!=='q')return;f.q=e.target.value;limit=40;list=found();
@@ -158,6 +159,7 @@ main.addEventListener('change',guard(async e=>{
   else if(['year','month','tag','asc','layout'].includes(t.id)){f[t.id]=t.id==='asc'?!!t.value:t.value;limit=40;render()}
 }));
 guard(async()=>{
-  const{data}=await sb.auth.getSession();
-  if(data.session&&await run(sb.rpc('ok')))await start();else{if(data.session)await sb.auth.signOut();$('#auth').hidden=false}
+  let{data:{session}}=await run(sb.auth.getSession());
+  if(!session)await run(sb.auth.signInAnonymously());
+  if(await run(sb.rpc('ok')))await showApp();else $('#auth').hidden=false;
 })();
