@@ -2,20 +2,32 @@ if(!window.supabase||!window.CFG||CFG.url.includes('YOUR-')){document.body.textC
 const sb=supabase.createClient(CFG.url,CFG.key),$=s=>document.querySelector(s),main=$('main'),dlg=$('dialog');
 const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const box=$('#msg'),say=(t,ms=4000)=>{(dlg.open?dlg:document.body).append(box);box.textContent=t;clearTimeout(say.t);if(ms)say.t=setTimeout(()=>box.textContent='',ms)};
-const run=async q=>{const{data,error}=await q;if(error)throw error;return data};
-const guard=f=>async(...a)=>{try{await f(...a)}catch(e){say(e.message,8000)}};
+const run=async q=>{const result=await q;if(!result)throw Error('Supabase returned an empty response.');const{data,error}=result;if(error)throw error;return data};
+const guard=f=>async(...a)=>{try{await f(...a)}catch(e){say(e?.message||'Something went wrong. Please try again.',8000)}};
 const bucket=()=>sb.storage.from('photos');
-let uid,M=[],T=[],Y=[],view='Home',f={q:'',tag:'',month:'',year:'',asc:false,layout:'grid'},limit=40,list=[];
+let uid,M=[],T=[],Y=[],view='Home',f={q:'',tag:'',month:'',year:'',asc:false,layout:'masonry'},limit=40,list=[];
 const day=d=>new Date(d+'T12:00').toLocaleDateString(undefined,{dateStyle:'long'});
 const iso=d=>[d.getFullYear(),d.getMonth()+1,d.getDate()].map(n=>String(n).padStart(2,'0')).join('-');
+const galleryClass=()=>({grid:'grid',masonry:'masonry',timeline:'timeline',polaroid:'polaroid'}[f.layout]||'masonry');
+const themes=[['strawberry','Strawberry Milk'],['lavender','Lavender Dreams'],['garden','Pastel Garden'],['midnight','Midnight Memories'],['peach','Peach Sorbet'],['ocean','Blueberry Cloud'],['lemon','Lemon Meringue'],['rose','Rosewater']];
+const fonts=[['nunito','Nunito'],['fredoka','Fredoka'],['comfortaa','Comfortaa'],['baloo','Baloo 2'],['quicksand','Quicksand']];
+const layouts=[['masonry','Masonry'],['grid','Square grid'],['timeline','Timeline'],['polaroid','Polaroid wall']];
 
 async function all(table,sel,order){let out=[];for(let i=0;;i+=1000){const d=await run(sb.from(table).select(sel).order(order).range(i,i+999));out.push(...d);if(d.length<1000)return out}}
 async function load(){
   [M,T,Y]=await Promise.all([all('memories','*,memory_tags(tag_id)','id'),all('tags','*','name'),all('year_settings','*','year')]);
-  const s=await run(sb.from('user_settings').select().maybeSingle());document.documentElement.dataset.theme=s?.theme||'strawberry';
+  const s=await run(sb.from('user_settings').select().maybeSingle());
+  document.documentElement.dataset.theme=s?.theme||'strawberry';
+  document.documentElement.dataset.font=s?.font||'nunito';
+  f.layout=layouts.some(([id])=>id===s?.gallery_layout)?s.gallery_layout:'masonry';
   render();
 }
-async function showApp(){uid=await run(sb.rpc('account_id'));$('#auth').hidden=true;$('#app').hidden=false;history.replaceState({view},'');await load()}
+const saveSettings=updates=>run(sb.from('user_settings').upsert({user_id:uid,...updates}));
+async function showApp(){
+  uid=await run(sb.rpc('account_id'));
+  if(!uid)throw Error('Could not open this backup. Restore it again with its recovery code.');
+  $('#auth').hidden=true;$('#app').hidden=false;history.replaceState({view},'');await load();
+}
 
 function showCode(c){
   dlg.innerHTML=`<h2>Your recovery code</h2><p>Save it now. You need it to restore your backup, and it will not be shown again.</p><h3>${c}</h3><button id="cp">Copy</button><button id="dl">Download</button><button class="soft" id="x">I saved it</button>`;
@@ -41,7 +53,7 @@ $('#auth').onkeydown=e=>{if(e.key==='Enter'&&e.target.matches('input')){e.preven
 async function shrink(file){
   const i=await createImageBitmap(file),r=Math.min(1,500/Math.max(i.width,i.height)),c=document.createElement('canvas');
   c.width=i.width*r;c.height=i.height*r;c.getContext('2d').drawImage(i,0,0,c.width,c.height);
-  return new Promise(res=>c.toBlob(res,'image/jpeg',.82));
+  return new Promise((res,rej)=>c.toBlob(b=>b?res(b):rej(Error('Could not prepare this image.')),'image/jpeg',.82));
 }
 async function put(file){
   const base=uid+'/'+crypto.randomUUID(),path=base+'.'+(file.name.match(/\.(\w+)$/)?.[1]||'jpg').toLowerCase(),thumb=base+'_t.jpg';
@@ -50,47 +62,68 @@ async function put(file){
   try{await run(bucket().upload(thumb,small))}catch(e){await bucket().remove([path]);throw e}
   return{path,thumb};
 }
+function collectDetails(file,index,total){
+  return new Promise(resolve=>{
+    const preview=URL.createObjectURL(file),tagInputs=T.map(t=>`<label class="tag-choice"><input type="checkbox" value="${t.id}"><span style="--tag:${esc(t.color)}">${esc(t.name)}</span></label>`).join('');
+    dlg.innerHTML=`<div class="upload-head"><p class="eyebrow">A little note for this moment · ${index+1} of ${total}</p><h2>What should we remember?</h2></div><img class="upload-preview" src="${preview}" alt="Preview of ${esc(file.name)}"><p class="file-name">${esc(file.name)}</p><label class="field-label" for="newcaption">Caption or description</label><textarea id="newcaption" maxlength="4000" placeholder="The story behind this photo..."></textarea><h3>Add some tags</h3><div class="tag-choices">${tagInputs||'<p>Create tags from the Tags page first.</p>'}</div><div class="dialog-actions"><button id="saveupload">Save this memory</button><button id="cancelupload" class="soft">Cancel remaining photos</button></div>`;
+    let settled=false;
+    const finish=value=>{if(settled)return;settled=true;URL.revokeObjectURL(preview);dlg.onclose=closeDialog;dlg.close();resolve(value)};
+    dlg.onclose=()=>{if(!settled){settled=true;URL.revokeObjectURL(preview);resolve(null)}closeDialog()};
+    $('#saveupload').onclick=()=>finish({caption:$('#newcaption').value.trim(),tags:[...dlg.querySelectorAll('.tag-choice input:checked')].map(i=>i.value)});
+    $('#cancelupload').onclick=()=>finish(null);
+    dlg.showModal();$('#newcaption').focus();
+  });
+}
+const closeDialog=()=>{dlg.step=null;document.body.append(box);if(history.state?.dlg)history.back()};
 let adding;
 async function add(files){
-  if(adding)return say('Please wait for the current upload to finish.');adding=true;files=[...files];
-  const failed=[];
-  for(const[i,file]of[...files].entries()){
-    say(`Saving ${i+1} of ${files.length}`,0);
-    try{
-      const x=await exifr.parse(file,['DateTimeOriginal']).catch(()=>null),p=await put(file);
-      try{await run(sb.from('memories').insert({...p,user_id:uid,taken_on:iso(x?.DateTimeOriginal instanceof Date&&!isNaN(x.DateTimeOriginal)?x.DateTimeOriginal:new Date())}))}
-      catch(e){await bucket().remove([p.path,p.thumb]);throw e}
-    }catch(e){failed.push(file.name+': '+e.message)}
-  }
-  adding=false;await load();say(failed.length?'Not saved. '+failed.join('; '):'Saved to your pages',failed.length?0:3000);
+  if(adding)return say('Please wait for the current upload to finish.');
+  adding=true;files=[...files];const failed=[];let cancelled=false;
+  try{
+    for(const[i,file]of files.entries()){
+      try{
+        const details=await collectDetails(file,i,files.length);if(!details){cancelled=true;break}
+        say(`Saving ${i+1} of ${files.length}`,0);
+        const x=await exifr.parse(file,['DateTimeOriginal']).catch(()=>null);
+        const p=await put(file);let memoryId;
+        try{
+          const data=await run(sb.from('memories').insert({...p,user_id:uid,caption:details.caption,taken_on:iso(x?.DateTimeOriginal instanceof Date&&!isNaN(x.DateTimeOriginal)?x.DateTimeOriginal:new Date())}).select('id').single());
+          memoryId=data.id;
+          if(details.tags.length)await run(sb.from('memory_tags').insert(details.tags.map(tag_id=>({memory_id:data.id,tag_id,user_id:uid}))));
+        }catch(e){if(memoryId)await run(sb.from('memories').delete().eq('id',memoryId));await run(bucket().remove([p.path,p.thumb]));throw e}
+      }catch(e){failed.push(file.name+': '+(e?.message||'Could not save this photo.'))}
+    }
+    await load();
+    say(failed.length?'Some photos were not saved. '+failed.join('; '):cancelled?'Photo selection cancelled.':'Your memories are tucked away safely ✨',failed.length?0:3500);
+  }finally{adding=false}
 }
 
 const cards=a=>a.map(m=>`<figure tabindex="0" data-id="${m.id}"><img data-p="${m.thumb}" alt="${esc(m.caption||day(m.taken_on))}" loading="lazy"><figcaption>${esc(m.caption||day(m.taken_on))}</figcaption></figure>`).join('');
-const adder=`<label class="btn">Add memory<input type="file" accept="image/*" multiple hidden class="up"></label><label class="btn soft camera">Take photo<input type="file" accept="image/*" capture="environment" hidden class="up"></label>`;
+const adder=`<div class="add-actions"><label class="btn">＋ Add from files<input type="file" accept="image/*" multiple hidden class="up"></label><label class="btn soft camera">📷 Take a photo<input type="file" accept="image/*" capture="environment" hidden class="up"></label></div>`;
 const sorted=()=>[...M].sort((a,b)=>(f.asc?1:-1)*(a.taken_on.localeCompare(b.taken_on)||a.uploaded_at.localeCompare(b.uploaded_at)));
 const years=()=>[...new Set(M.map(m=>m.taken_on.slice(0,4)))].sort().reverse();
 const sel=(id,opts,v)=>`<select id="${id}">${opts.map(([k,n])=>`<option value="${k}" ${k===v?'selected':''}>${esc(n)}</option>`).join('')}</select>`;
 
 function found(){
     const q=f.q.toLowerCase();
-  return sorted().filter(m=>(m.caption.toLowerCase().includes(q)||(m.taken_on+' '+day(m.taken_on)).toLowerCase().includes(q))&&(!f.tag||m.memory_tags.some(t=>t.tag_id===f.tag))&&(!f.year||m.taken_on.startsWith(f.year))&&(!f.month||m.taken_on.slice(5,7)===f.month));
+  return sorted().filter(m=>((m.caption||'').toLowerCase().includes(q)||(m.taken_on+' '+day(m.taken_on)).toLowerCase().includes(q))&&(!f.tag||m.memory_tags.some(t=>t.tag_id===f.tag))&&(!f.year||m.taken_on.startsWith(f.year))&&(!f.month||m.taken_on.slice(5,7)===f.month));
 }
 function render(){
   $('nav').innerHTML=['Home','My Years','All Memories','Tags','Settings'].map(n=>`<button class="${view===n?'on':''}" data-v="${n}">${n}</button>`).join('');
-  const empty='<p>Your first page is waiting. Add a photograph to begin.</p>';
-  if(view==='Home'){list=sorted().slice(0,8);main.innerHTML=`<h1>Hello. It is ${new Date().getFullYear()}.</h1><p>${M.length} memories kept</p>${adder}<h2>Recent photographs</h2><div class="grid">${cards(list)}</div>${M.length?'':empty}`}
+  const empty='<div class="empty-card"><span>✿</span><p>Your first page is waiting. Add a photograph to begin.</p></div>';
+  if(view==='Home'){list=sorted().slice(0,8);main.innerHTML=`<section class="welcome-card"><p class="eyebrow">A pocketful of moments</p><h1>Hello, lovely.</h1><p>${M.length} memories kept close</p>${adder}</section><div class="section-heading"><h2>Recent photographs</h2><button class="soft" data-v="All Memories">See all memories</button></div><div class="${galleryClass()}">${cards(list)}</div>${M.length?'':empty}`}
   else if(view==='My Years'){
     main.innerHTML='<h1>My Years</h1>'+(years().map(y=>`<button class="soft" data-y="${y}">${y}</button>`).join('')||empty);
   }else if(view==='Year'){
     list=sorted().filter(m=>m.taken_on.startsWith(f.year)).reverse();
     const months=[...new Set(list.map(m=>m.taken_on.slice(0,7)))];list=months.flatMap(k=>list.filter(m=>m.taken_on.startsWith(k)));
-    main.innerHTML=`<h1>My little life in ${f.year}.</h1><p>${list.length} memories across ${months.length} active months</p><textarea id="intro" placeholder="Write an introduction for this year">${esc(Y.find(y=>y.year==f.year)?.intro||'')}</textarea><button id="saveintro">Save introduction</button>`+months.map(k=>`<h2>${new Date(k+'-15').toLocaleString(undefined,{month:'long'})}</h2><div class="grid">${cards(list.filter(m=>m.taken_on.startsWith(k)))}</div>`).join('');
+    main.innerHTML=`<h1>My little life in ${f.year}.</h1><p>${list.length} memories across ${months.length} active months</p><textarea id="intro" placeholder="Write an introduction for this year">${esc(Y.find(y=>y.year==f.year)?.intro||'')}</textarea><button id="saveintro">Save introduction</button>`+months.map(k=>`<h2>${new Date(k+'-15').toLocaleString(undefined,{month:'long'})}</h2><div class="${galleryClass()}">${cards(list.filter(m=>m.taken_on.startsWith(k)))}</div>`).join('');
   }else if(view==='All Memories'){
     list=found();
-    main.innerHTML=`<h1>All Memories</h1><div class="filters"><input id="q" placeholder="Search caption or date" value="${esc(f.q)}"> ${sel('year',[['','All years'],...years().map(y=>[y,y])],f.year)} ${sel('month',[['','All months'],...Array.from({length:12},(_,i)=>[String(i+1).padStart(2,'0'),new Date(2000,i).toLocaleString(undefined,{month:'long'})])],f.month)} ${sel('tag',[['','All tags'],...T.map(t=>[t.id,t.name])],f.tag)} ${sel('asc',[['','Newest first'],['1','Oldest first']],f.asc?'1':'')} ${sel('layout',[['grid','Grid'],['timeline','Timeline']],f.layout)}</div><div id="results"><div class="${f.layout==='grid'?'grid':'timeline'}">${cards(list.slice(0,limit))}</div>${list.length>limit?'<button id="more">Show more</button>':list.length?'':'<p>No memories match.</p>'}</div>`;
+    main.innerHTML=`<h1>All Memories</h1><div class="filters"><input id="q" placeholder="Search caption or date" value="${esc(f.q)}"> ${sel('year',[['','All years'],...years().map(y=>[y,y])],f.year)} ${sel('month',[['','All months'],...Array.from({length:12},(_,i)=>[String(i+1).padStart(2,'0'),new Date(2000,i).toLocaleString(undefined,{month:'long'})])],f.month)} ${sel('tag',[['','All tags'],...T.map(t=>[t.id,t.name])],f.tag)} ${sel('asc',[['','Newest first'],['1','Oldest first']],f.asc?'1':'')} ${sel('layout',layouts,f.layout)}</div><div id="results"><div class="${galleryClass()}">${cards(list.slice(0,limit))}</div>${list.length>limit?'<button id="more">Show more</button>':list.length?'':'<p>No memories match.</p>'}</div>`;
   }else if(view==='Tags'){
     main.innerHTML=`<h1>Tags</h1><input id="tn" placeholder="New tag name" maxlength="40"><input id="tc" type="color" value="#c9a7d8"><button id="addtag">Create tag</button>`+T.map(t=>`<p data-t="${t.id}"><input class="name" value="${esc(t.name)}" maxlength="40"><input type="color" value="${esc(t.color)}"><button class="savetag">Save</button><button class="soft deltag">Delete</button></p>`).join('');
-  }else main.innerHTML=`<h1>Settings</h1><h2>Theme</h2>${sel('theme',[['strawberry','Strawberry Milk'],['lavender','Lavender Dreams'],['garden','Pastel Garden'],['midnight','Midnight Memories']],document.documentElement.dataset.theme)}<h2>Cloud backup</h2><p>Your memories and photos are saved to Supabase. Keep your recovery code safe to restore them on another device.</p><button id="newcode">Replace recovery code</button><button class="soft" id="out">Switch backup</button>`;
+  }else main.innerHTML=`<h1>Make it yours</h1><section class="settings-card"><h2>Color story</h2><label class="setting-row"><span>Choose a theme</span>${sel('theme',themes,document.documentElement.dataset.theme)}</label><label class="setting-row"><span>Choose your font</span>${sel('font',fonts,document.documentElement.dataset.font)}</label><label class="setting-row"><span>Gallery style</span>${sel('layout',layouts,f.layout)}</label></section><section class="settings-card"><h2>Cloud backup</h2><p>Your memories and photos are saved to Supabase. Keep your recovery code safe to restore them on another device.</p><button id="newcode">Replace recovery code</button><button class="soft" id="out">Switch backup</button></section>`;
   sign();
 }
 async function sign(){
@@ -154,12 +187,22 @@ main.addEventListener('input',e=>{
 });
 main.addEventListener('change',guard(async e=>{
   const t=e.target;
-  if(t.classList.contains('up'))await add(t.files);
-  else if(t.id==='theme'){await run(sb.from('user_settings').upsert({user_id:uid,theme:t.value}));document.documentElement.dataset.theme=t.value}
-  else if(['year','month','tag','asc','layout'].includes(t.id)){f[t.id]=t.id==='asc'?!!t.value:t.value;limit=40;render()}
+  if(t.classList.contains('up')){const files=[...t.files];t.value='';await add(files)}
+  else if(t.id==='theme'){await saveSettings({theme:t.value});document.documentElement.dataset.theme=t.value}
+  else if(t.id==='font'){await saveSettings({font:t.value});document.documentElement.dataset.font=t.value}
+  else if(t.id==='layout'){f.layout=t.value;limit=40;await saveSettings({gallery_layout:t.value});render()}
+  else if(['year','month','tag','asc'].includes(t.id)){f[t.id]=t.id==='asc'?!!t.value:t.value;limit=40;render()}
 }));
-guard(async()=>{
-  let{data:{session}}=await run(sb.auth.getSession());
-  if(!session)await run(sb.auth.signInAnonymously());
+async function initialize(){
+ try{
+  const authData=await run(sb.auth.getSession());
+  let session=authData?.session;
+  if(!session){
+    const created=await run(sb.auth.signInAnonymously());
+    if(!created?.session)throw Error('Supabase did not create a session. Enable Anonymous Sign-Ins in Authentication settings.');
+    session=created.session;
+  }
   if(await run(sb.rpc('ok')))await showApp();else $('#auth').hidden=false;
-})();
+ }catch(e){$('#auth').hidden=false;say(e?.message||'Could not connect to Supabase. Check your project settings.',8000)}
+}
+initialize();

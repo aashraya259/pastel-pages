@@ -58,8 +58,12 @@ create table if not exists public.memory_tags(
 );
 create table if not exists public.user_settings(
   user_id uuid primary key default auth.uid() references auth.users on delete cascade,
-  theme text not null default 'strawberry'
+  theme text not null default 'strawberry',
+  font text not null default 'nunito',
+  gallery_layout text not null default 'masonry'
 );
+alter table public.user_settings add column if not exists font text not null default 'nunito';
+alter table public.user_settings add column if not exists gallery_layout text not null default 'masonry';
 create table if not exists public.year_settings(
   user_id uuid default auth.uid() references auth.users on delete cascade,
   year int,

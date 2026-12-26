@@ -1,6 +1,6 @@
 # Pastel Pages
-1. Create a Supabase project and run `setup.sql` in the SQL Editor. It also migrates an existing Pastel Pages database without deleting its memories.
+1. Create a Supabase project and run the latest `setup.sql` in the SQL Editor. If you already ran the previous version, run this updated script once to add the font and gallery preferences; it preserves existing memories.
 2. In Supabase Authentication settings, enable anonymous sign-ins. Email sign-in is not used.
 3. Deploy this folder to Vercel with `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` set. For local use, edit `config.js` and run `python3 -m http.server`.
 
-Never use the service-role key. Supabase stores the memories and photos; anonymous sign-in avoids email, and a recovery code restores the same backup on another device. Codes are stored only as hashes, so a lost code cannot be shown again; Settings can issue a replacement while the backup is open.
+Never use the service-role key. Supabase stores the memories and photos; anonymous sign-in avoids email, and a recovery code restores the same backup on another device. Codes are stored only as hashes, so a lost code cannot be shown again; Settings can issue a replacement while the backup is open. Each photo now asks for a caption and tags before upload. The Settings page includes color themes, font choices, and gallery layouts.
