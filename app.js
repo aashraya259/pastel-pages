@@ -17,7 +17,7 @@ const bucket=()=>sb.storage.from('photos');
 let uid,M=[],T=[],Y=[],view='Home',f={q:'',tag:'',month:'',year:'',asc:false,layout:'masonry'},limit=40,list=[];
 const day=d=>new Date(d+'T12:00').toLocaleDateString(undefined,{dateStyle:'long'});
 const iso=d=>[d.getFullYear(),d.getMonth()+1,d.getDate()].map(n=>String(n).padStart(2,'0')).join('-');
-const moment=m=>new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'}).format(new Date(m.taken_at||m.taken_on+'T12:00'));
+const moment=m=>`${new Intl.DateTimeFormat(undefined,{dateStyle:'medium'}).format(new Date(m.taken_on+'T12:00'))} · ${new Intl.DateTimeFormat(undefined,{timeStyle:'short'}).format(new Date(m.taken_at||m.uploaded_at||m.taken_on+'T12:00'))}`;
 const galleryClass=()=>({grid:'grid',masonry:'masonry',timeline:'timeline',polaroid:'polaroid'}[f.layout]||'masonry');
 const palette=[['Pink','#bf5e7b'],['Coral','#d65f59'],['Peach','#d98561'],['Amber','#c0842f'],['Lemon','#aa8a27'],['Lime','#729a48'],['Leaf','#45875e'],['Mint','#3d927e'],['Teal','#328b9a'],['Sky','#4386ae'],['Ocean','#4d6daa'],['Periwinkle','#6d69ad'],['Violet','#845cb0'],['Plum','#995b91'],['Berry','#ae5478'],['Cocoa','#86614c']];
 const fonts=[['nunito','Nunito'],['fredoka','Fredoka'],['comfortaa','Comfortaa'],['baloo','Baloo 2'],['quicksand','Quicksand']];
@@ -88,6 +88,8 @@ $('#signin').onclick=()=>submit(async()=>{
   if(!await run(sb.rpc('claim_code',{input_code:c})))throw Error('That recovery code did not match.');
   $('#code').value='';await showApp();
 });
+$('#signin-start').onclick=()=>{$('#auth-home').hidden=true;$('#restore-panel').hidden=false;$('#code').focus()};
+$('#auth-back').onclick=()=>{$('#code').value='';$('#restore-panel').hidden=true;$('#auth-home').hidden=false};
 $('#auth').onkeydown=e=>{if(e.key==='Enter'&&e.target.matches('input')){e.preventDefault();$('#signin').click()}};
 
 async function shrink(file){
@@ -102,14 +104,58 @@ async function put(file){
   try{await run(bucket().upload(thumb,small))}catch(e){await bucket().remove([path]);throw e}
   return{path,thumb};
 }
+function makeTagPicker(root,initial=[]){
+  root.innerHTML='<div class="selected-tags"></div><input class="tag-search-input" type="search" autocomplete="off" placeholder="Type a tag name…"><div class="tag-suggestions"></div>';
+  const selected=new Map(initial.map(t=>[t.id,{id:t.id,name:t.name}]));
+  const input=root.querySelector('.tag-search-input'),chips=root.querySelector('.selected-tags'),suggestions=root.querySelector('.tag-suggestions');
+  const draw=()=>{
+    chips.innerHTML=[...selected.entries()].map(([key,t])=>`<button type="button" class="chosen-tag" data-remove-tag="${esc(key)}"><span>${esc(t.name)}</span><span aria-hidden="true">×</span></button>`).join('')||'<span class="tag-picker-hint">No tags chosen yet.</span>';
+    const q=input.value.trim(),lower=q.toLowerCase();
+    const matches=T.filter(t=>!selected.has(t.id)&&(!lower||t.name.toLowerCase().includes(lower))).slice(0,8);
+    const exact=T.find(t=>t.name.toLowerCase()===lower);
+    suggestions.innerHTML=matches.map(t=>`<button type="button" class="tag-suggestion" data-pick-tag="${t.id}"><span class="tag-swatch" style="--tag-color:${esc(t.color)}"></span>${esc(t.name)}</button>`).join('');
+    if(q&&!exact&&!matches.some(t=>t.name.toLowerCase()===lower))suggestions.innerHTML+=`<button type="button" class="tag-suggestion create-tag-suggestion" data-create-tag="${esc(q)}">＋ Create “${esc(q)}”</button>`;
+    if(!suggestions.innerHTML)suggestions.innerHTML=exact&&selected.has(exact.id)?'<span class="tag-picker-hint">That tag is already selected.</span>':'<span class="tag-picker-hint">No matching tags. Type a name to create one.</span>';
+  };
+  const addExisting=id=>{const tag=T.find(t=>t.id===id);if(tag){selected.set(id,{id:tag.id,name:tag.name});input.value='';draw()}};
+  const addNew=name=>{
+    const clean=name.trim().replace(/\s+/g,' ');
+    if(!clean||clean.length>40)return say('Tag names must be between 1 and 40 characters.');
+    const existing=T.find(t=>t.name.toLowerCase()===clean.toLowerCase());
+    if(existing)addExisting(existing.id);
+    else{selected.set('new:'+clean.toLowerCase(),{name:clean,isNew:true});input.value='';draw()}
+  };
+  input.addEventListener('input',draw);
+  input.addEventListener('keydown',e=>{
+    if(e.key!=='Enter')return;
+    e.preventDefault();
+    const q=input.value.trim(),exact=T.find(t=>t.name.toLowerCase()===q.toLowerCase());
+    if(exact)addExisting(exact.id);else addNew(q);
+  });
+  root.addEventListener('click',e=>{
+    const button=e.target.closest('[data-pick-tag],[data-create-tag],[data-remove-tag]');
+    if(!button)return;
+    if(button.dataset.pickTag)addExisting(button.dataset.pickTag);
+    else if(button.dataset.createTag)addNew(button.dataset.createTag);
+    else{selected.delete(button.dataset.removeTag);draw();input.focus()}
+  });
+  draw();
+  return()=>[...selected.values()];
+}
+async function ensureTags(names){
+  if(!names.length)return[];
+  await run(sb.from('tags').upsert(names.map(name=>({user_id:uid,name,color:'#c9a7d8'})),{onConflict:'user_id,name',ignoreDuplicates:true}));
+  return run(sb.from('tags').select('id,name').eq('user_id',uid).in('name',names));
+}
 function collectDetails(file,index,total){
   return new Promise(resolve=>{
-    const preview=URL.createObjectURL(file),tagInputs=T.map(t=>`<label class="tag-choice"><input type="checkbox" value="${t.id}"><span style="--tag:${esc(t.color)}">${esc(t.name)}</span></label>`).join('');
-    dlg.innerHTML=`<div class="upload-head"><p class="eyebrow">A little note for this moment · ${index+1} of ${total}</p><h2>What should we remember?</h2></div><img class="upload-preview" src="${preview}" alt="Preview of ${esc(file.name)}"><p class="file-name">${esc(file.name)}</p><label class="field-label" for="newcaption">Caption or description</label><textarea id="newcaption" maxlength="4000" placeholder="The story behind this photo..."></textarea><section class="dialog-tag-section"><h3>Add a few tags <span>optional</span></h3><div class="tag-choices">${tagInputs||'<p>Create tags from the Tags page first.</p>'}</div></section><div class="dialog-actions"><button id="saveupload">Save this memory</button><button id="cancelupload" class="soft">Cancel</button></div>`;
+    const preview=URL.createObjectURL(file);
+    dlg.innerHTML=`<div class="upload-head"><p class="eyebrow">A little note for this moment · ${index+1} of ${total}</p><h2>What should we remember?</h2></div><img class="upload-preview" src="${preview}" alt="Preview of ${esc(file.name)}"><p class="file-name">${esc(file.name)}</p><label class="field-label" for="newcaption">Description <span class="optional">optional</span></label><textarea id="newcaption" maxlength="4000" placeholder="The story behind this photo..."></textarea><section class="dialog-tag-section"><h3>Find or create tags <span>optional</span></h3><div class="tag-picker"></div></section><div class="dialog-actions"><button id="saveupload">Save this memory</button><button id="cancelupload" class="soft">Cancel</button></div>`;
+    const getTags=makeTagPicker(dlg.querySelector('.tag-picker'));
     let settled=false;
     const finish=value=>{if(settled)return;settled=true;URL.revokeObjectURL(preview);dlg.onclose=closeDialog;dlg.close();resolve(value)};
     dlg.onclose=()=>{if(!settled){settled=true;URL.revokeObjectURL(preview);resolve(null)}closeDialog()};
-    $('#saveupload').onclick=()=>finish({caption:$('#newcaption').value.trim(),tags:[...dlg.querySelectorAll('.tag-choice input:checked')].map(i=>i.value)});
+    $('#saveupload').onclick=()=>finish({caption:$('#newcaption').value.trim(),tags:getTags()});
     $('#cancelupload').onclick=()=>finish(null);
     dlg.showModal();$('#newcaption').focus();
   });
@@ -130,7 +176,9 @@ async function add(files){
         try{
           const data=await run(sb.from('memories').insert({...p,user_id:uid,caption:details.caption,taken_on:iso(taken),taken_at:taken.toISOString()}).select('id').single());
           memoryId=data.id;
-          if(details.tags.length)await run(sb.from('memory_tags').insert(details.tags.map(tag_id=>({memory_id:data.id,tag_id,user_id:uid}))));
+            const existingIds=details.tags.filter(t=>t.id).map(t=>t.id),newNames=details.tags.filter(t=>t.isNew).map(t=>t.name);
+            const created=await ensureTags(newNames),ids=[...existingIds,...created.map(t=>t.id)];
+            if(ids.length)await run(sb.from('memory_tags').insert(ids.map(tag_id=>({memory_id:data.id,tag_id,user_id:uid}))));
         }catch(e){if(memoryId)await run(sb.from('memories').delete().eq('id',memoryId));await run(bucket().remove([p.path,p.thumb]));throw e}
       }catch(e){failed.push(file.name+': '+explain(e))}
     }
@@ -141,7 +189,7 @@ async function add(files){
 
 const cards=a=>a.map(m=>`<figure tabindex="0" data-id="${m.id}"><img data-p="${m.thumb}" alt="${esc(m.caption||moment(m))}" loading="lazy"><figcaption>${m.caption?`<span class="memory-caption">${esc(m.caption)}</span>`:''}<time class="memory-date" datetime="${esc(m.taken_at||m.taken_on)}">${esc(moment(m))}</time></figcaption></figure>`).join('');
 const adder=`<div class="add-actions"><label class="btn">＋ Add from files<input type="file" accept="image/*" multiple hidden class="up"></label><label class="btn soft camera">📷 Take a photo<input type="file" accept="image/*" capture="environment" hidden class="up"></label></div>`;
-const sorted=()=>[...M].sort((a,b)=>(f.asc?1:-1)*(new Date(a.taken_at||a.taken_on+'T12:00').getTime()-new Date(b.taken_at||b.taken_on+'T12:00').getTime()||a.uploaded_at.localeCompare(b.uploaded_at)));
+const sorted=()=>[...M].sort((a,b)=>(f.asc?1:-1)*(a.taken_on.localeCompare(b.taken_on)||new Date(a.taken_at||a.uploaded_at).getTime()-new Date(b.taken_at||b.uploaded_at).getTime()));
 const years=()=>[...new Set(M.map(m=>m.taken_on.slice(0,4)))].sort().reverse();
 const sel=(id,opts,v)=>`<select id="${id}">${opts.map(([k,n])=>`<option value="${k}" ${k===v?'selected':''}>${esc(n)}</option>`).join('')}</select>`;
 
@@ -163,7 +211,7 @@ function render(){
     list=found();
     main.innerHTML=`<h1>All Memories</h1><div class="filters"><input id="q" placeholder="Search caption or date" value="${esc(f.q)}"> ${sel('year',[['','All years'],...years().map(y=>[y,y])],f.year)} ${sel('month',[['','All months'],...Array.from({length:12},(_,i)=>[String(i+1).padStart(2,'0'),new Date(2000,i).toLocaleString(undefined,{month:'long'})])],f.month)} ${sel('tag',[['','All tags'],...T.map(t=>[t.id,t.name])],f.tag)} ${sel('asc',[['','Newest first'],['1','Oldest first']],f.asc?'1':'')} ${sel('layout',layouts,f.layout)}</div><div id="results"><div class="${galleryClass()}">${cards(list.slice(0,limit))}</div>${list.length>limit?'<button id="more">Show more</button>':list.length?'':'<p>No memories match.</p>'}</div>`;
   }else if(view==='Tags'){
-    main.innerHTML=`<h1>Your little labels</h1><p class="page-intro">Make tags for the moments you want to find again.</p><section class="tag-manager"><h2>Create a tag</h2><div class="tag-create-row"><label for="tn">Tag name<input id="tn" placeholder="e.g. Sunday walks" maxlength="40"></label><label for="tc">Pick a color<input id="tc" type="color" value="#c9a7d8"></label><button id="addtag">＋ Create tag</button></div></section><div class="tag-list-heading"><h2>Your tags</h2><span>${T.length} ${T.length===1?'tag':'tags'}</span></div><div class="tag-list">${T.map(t=>`<article class="tag-edit-row" data-t="${t.id}"><span class="tag-swatch" style="--tag-color:${esc(t.color)}"></span><input class="name" aria-label="Tag name" value="${esc(t.name)}" maxlength="40"><input type="color" aria-label="Tag color" value="${esc(t.color)}"><button class="savetag soft">Save</button><button class="deltag remove-tag" aria-label="Delete ${esc(t.name)}">×</button></article>`).join('')||'<p class="empty-tags">Your tags will live here. Create one above to get started.</p>'}</div>`;
+    main.innerHTML=`<h1>Your little labels</h1><p class="page-intro">Make tags for the moments you want to find again.</p><section class="tag-manager"><h2>Create a tag</h2><div class="tag-create-row"><label for="tn">Tag name<input id="tn" placeholder="e.g. Sunday walks" maxlength="40"></label><label for="tc">Pick a color<input id="tc" type="color" value="#c9a7d8"></label><button id="addtag">＋ Create tag</button></div></section><div class="tag-list-heading"><h2>Your tags</h2><span id="tag-count">${T.length} ${T.length===1?'tag':'tags'}</span></div><input id="tag-search" type="search" placeholder="Search your tags…" autocomplete="off"><div class="tag-list">${T.map(t=>`<article class="tag-edit-row" data-t="${t.id}"><span class="tag-swatch" style="--tag-color:${esc(t.color)}"></span><input class="name" aria-label="Tag name" value="${esc(t.name)}" maxlength="40"><input type="color" aria-label="Tag color" value="${esc(t.color)}"><button class="tag-filter-button soft" data-tagfilter="${t.id}">See photos</button><button class="savetag soft">Save</button><button class="deltag remove-tag" aria-label="Delete ${esc(t.name)}">×</button></article>`).join('')||'<p class="empty-tags" id="tag-empty-state">Your tags will live here. Create one above to get started.</p>'}<p class="empty-tags" id="tag-no-results" hidden>No tags match that search.</p></div>`;
   }else main.innerHTML=`<h1>Make it yours</h1><section class="settings-card palette-card"><h2>Pick your color</h2><p>Choose a favorite shade. Pastel Pages will make a light or dark palette with readable text to match.</p><div class="palette-grid">${palette.map(([name,color])=>`<button class="palette-swatch ${document.documentElement.dataset.themeColor===color?'selected':''}" data-palette="${color}" style="--swatch:${color}" aria-label="${name}" aria-pressed="${document.documentElement.dataset.themeColor===color}" title="${name}"></button>`).join('')}</div><label class="custom-color" for="theme-color">Or choose any color<input id="theme-color" type="color" value="${document.documentElement.dataset.themeColor||'#bf5e7b'}"></label><div class="theme-mode" role="group" aria-label="Color tone"><button class="${document.documentElement.dataset.themeMode==='light'?'selected':''}" data-mode="light" aria-pressed="${document.documentElement.dataset.themeMode==='light'}">☀ Light</button><button class="${document.documentElement.dataset.themeMode==='dark'?'selected':''}" data-mode="dark" aria-pressed="${document.documentElement.dataset.themeMode==='dark'}">☾ Dark</button></div></section><section class="settings-card"><h2>More little details</h2><label class="setting-row"><span>Choose your font</span>${sel('font',fonts,document.documentElement.dataset.font)}</label><label class="setting-row"><span>Gallery style</span>${sel('layout',layouts,f.layout)}</label></section><section class="settings-card"><h2>Cloud backup</h2><p>Your memories and photos are saved to Supabase. Keep your recovery code safe to restore them on another device.</p><button id="newcode">Replace recovery code</button><button class="soft" id="out">Switch to another backup</button><p class="setting-hint">Your current backup stays open unless the other backup's recovery code works.</p></section>`;
   sign();
 }
@@ -186,7 +234,8 @@ async function sign(){
 async function open(id){
   const m=list.find(x=>x.id===id);if(!m)return;
   const u=(await run(bucket().createSignedUrl(m.path,3600))).signedUrl;
-  dlg.innerHTML=`<img src="${u}" alt=""><p class="memory-timestamp">${esc(moment(m))}</p><label class="field-label" for="cap">Description</label><textarea id="cap" placeholder="Add a little story..." maxlength="4000">${esc(m.caption)}</textarea><div class="memory-details-grid"><label class="field-label" for="date">Date<input id="date" type="date" value="${m.taken_on}"></label><section class="dialog-tag-section"><h3>Tags <span>choose any</span></h3><div class="tag-choices">${T.map(t=>`<label class="tag-choice"><input type="checkbox" value="${t.id}" ${m.memory_tags.some(x=>x.tag_id===t.id)?'checked':''}><span style="--tag:${esc(t.color)}">${esc(t.name)}</span></label>`).join('')||'<p>No tags yet. Add some from Tags.</p>'}</div></section></div><div class="dialog-actions memory-actions"><div class="memory-navigation"><button id="prev" class="soft">← Previous</button><button id="next" class="soft">Next →</button></div><div class="memory-tools"><button class="soft" id="x">Close</button><label class="btn soft">Replace photo<input id="rep" type="file" accept="image/*" hidden></label><button class="remove-tag" id="del">Delete memory</button><button id="save">Save changes</button></div></div>`;
+  dlg.innerHTML=`<img src="${u}" alt=""><p class="memory-timestamp">${esc(moment(m))}</p><label class="field-label" for="cap">Description</label><textarea id="cap" placeholder="Add a little story..." maxlength="4000">${esc(m.caption)}</textarea><div class="memory-details-grid"><label class="field-label" for="date">Date<input id="date" type="date" value="${m.taken_on}"></label><section class="dialog-tag-section"><h3>Find or create tags <span>optional</span></h3><div class="tag-picker"></div></section></div><div class="dialog-actions memory-actions"><div class="memory-navigation"><button id="prev" class="soft">← Previous</button><button id="next" class="soft">Next →</button></div><div class="memory-tools"><button class="soft" id="x">Close</button><label class="btn soft">Replace photo<input id="rep" type="file" accept="image/*" hidden></label><button class="remove-tag" id="del">Delete memory</button><button id="save">Save changes</button></div></div>`;
+  const getTags=makeTagPicker(dlg.querySelector('.tag-picker'),T.filter(t=>m.memory_tags.some(x=>x.tag_id===t.id)));
   const step=n=>guard(open)(list[(list.indexOf(m)+n+list.length)%list.length].id);
   dlg.step=step;$('#prev').onclick=()=>step(-1);$('#next').onclick=()=>step(1);$('#x').onclick=()=>dlg.close();
   const done=async()=>{dlg.close();await load();say('Saved')};
@@ -194,7 +243,8 @@ async function open(id){
     if(!$('#date').value)throw Error('Choose a date.');
     const oldMoment=new Date(m.taken_at||m.taken_on+'T12:00'),time=[oldMoment.getHours(),oldMoment.getMinutes(),oldMoment.getSeconds()].map(n=>String(n).padStart(2,'0')).join(':');
     const takenAt=new Date(`${$('#date').value}T${time}`);
-    const ids=[...dlg.querySelectorAll(':checked')].map(c=>c.value),old=m.memory_tags.map(t=>t.tag_id);
+    const chosen=getTags(),created=await ensureTags(chosen.filter(t=>t.isNew).map(t=>t.name));
+    const ids=[...chosen.filter(t=>t.id).map(t=>t.id),...created.map(t=>t.id)],old=m.memory_tags.map(t=>t.tag_id);
     await run(sb.from('memories').update({caption:$('#cap').value,taken_on:$('#date').value,taken_at:takenAt.toISOString()}).eq('id',id));
     if(ids.length)await run(sb.from('memory_tags').upsert(ids.map(tag_id=>({memory_id:id,tag_id,user_id:uid}))));
     const gone=old.filter(t=>!ids.includes(t));if(gone.length)await run(sb.from('memory_tags').delete().eq('memory_id',id).in('tag_id',gone));
@@ -224,6 +274,7 @@ document.addEventListener('click',guard(async e=>{
   const t=e.target.closest('button,figure');if(!t)return;const row=t.closest('[data-t]')?.dataset.t;
   if(t.dataset.v){view=t.dataset.v;f.year='';f.month='';limit=40;go()}
   else if(t.dataset.y){view='Year';f.year=t.dataset.y;f.asc=false;go()}
+  else if(t.dataset.tagfilter){view='All Memories';f.tag=t.dataset.tagfilter;f.q='';f.year='';f.month='';limit=40;go()}
   else if(t.dataset.id)await open(t.dataset.id);
   else if(t.dataset.palette){await saveSettings({theme_color:t.dataset.palette});applyTheme(t.dataset.palette,document.documentElement.dataset.themeMode);render()}
   else if(t.dataset.mode){await saveSettings({theme_mode:t.dataset.mode});applyTheme(document.documentElement.dataset.themeColor,t.dataset.mode);render()}
@@ -242,6 +293,15 @@ document.addEventListener('click',guard(async e=>{
   else if(t.id==='out')promptSwitchBackup();
 }));
 main.addEventListener('input',e=>{
+  if(e.target.id==='tag-search'){
+    const q=e.target.value.trim().toLowerCase(),rows=[...main.querySelectorAll('.tag-edit-row')];
+    let shown=0;
+    rows.forEach(row=>{const match=row.querySelector('.name').value.toLowerCase().includes(q);row.hidden=!match;if(match)shown++});
+    $('#tag-count').textContent=`${shown} of ${T.length} ${T.length===1?'tag':'tags'}`;
+    const empty=$('#tag-empty-state');if(empty)empty.hidden=!!q;
+    $('#tag-no-results').hidden=shown>0||!q;
+    return;
+  }
   if(e.target.id!=='q')return;f.q=e.target.value;limit=40;list=found();
   $('#results').innerHTML=list.length?`<div class="${f.layout}">${cards(list.slice(0,limit))}</div>${list.length>limit?'<button id="more">Show more</button>':''}`:'<p>No memories match.</p>';sign();
 });

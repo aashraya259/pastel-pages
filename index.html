@@ -1,9 +1,8 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>pastel pages</title><link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@400;500;600;700&family=Comfortaa:wght@400;500;600;700&family=Fredoka:wght@400;500;600;700&family=Nunito:wght@400;500;600;700;800&family=Quicksand:wght@400;500;600;700&display=swap" rel="stylesheet"><link rel="stylesheet" href="style.css"></head><body>
-<section id="auth" hidden><h1>Welcome to Pastel Pages.</h1><p>A little page for every little moment.</p>
-<p>Restore your memories with your recovery code, or create a new backup.</p>
-<input id="code" autocomplete="off" autocapitalize="characters" placeholder="32-character recovery code">
-<button id="signin">Restore my backup</button><button id="signup" class="soft">Create a new backup</button></section>
+<section id="auth" hidden><div class="auth-card"><div class="auth-flower" aria-hidden="true">✿</div><p class="eyebrow">Pastel Pages</p><h1>Keep your favorite moments close.</h1><p class="auth-intro">A cozy little home for your photos, stories, and memories.</p>
+<div id="auth-home"><div class="auth-choices"><button id="signup">I'm new here</button><button id="signin-start" class="soft">I already have an account</button></div><p class="auth-note">New here? We'll make a backup for you and give you a recovery code to keep safe.</p></div>
+<div id="restore-panel" hidden><label class="auth-label" for="code">Your recovery code</label><input id="code" autocomplete="off" autocapitalize="characters" placeholder="Enter your 32-character code"><button id="signin">Restore my memories</button><button id="auth-back" class="soft">← Back</button><p class="auth-note">Your code brings your saved photos and stories back to this device.</p></div></div></section>
 <div id="app" hidden><nav></nav><main></main></div><dialog></dialog><div id="msg" role="status"></div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/exifr@7.1.3/dist/lite.umd.js"></script>
