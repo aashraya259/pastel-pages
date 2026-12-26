@@ -6,7 +6,7 @@ const run=async q=>{const result=await q;if(!result)throw Error('Supabase return
 const explain=e=>{
   if(['42703','PGRST204','PGRST202'].includes(e?.code))return 'Supabase is missing the latest Pastel Pages database changes. Run the current setup.sql in the Supabase SQL Editor, then reload this page.';
   if(['PGRST200','PGRST201'].includes(e?.code))return 'Supabase could not find a database relationship. Run the current setup.sql, then refresh the Supabase API schema cache and reload this page.';
-  if(e?.code==='42501')return 'Supabase denied this change. Restore the backup with its recovery code, and check that the current setup.sql policies have been run.';
+  if(e?.code==='42501')return 'Supabase blocked this request. Run the current setup.sql in the Supabase SQL Editor to reapply the database permissions, then reload.';
   if(e?.code==='23505'&&String(e?.constraint||'').includes('tags_user_id_name'))return 'That tag already exists. Choose a different name.';
   if(e?.code==='23514'&&String(e?.constraint||'').includes('tags_name'))return 'Please enter a tag name between 1 and 40 characters.';
   if(e?.code==='23505')return 'This item conflicts with an existing record.';
@@ -17,8 +17,9 @@ const bucket=()=>sb.storage.from('photos');
 let uid,M=[],T=[],Y=[],view='Home',f={q:'',tag:'',month:'',year:'',asc:false,layout:'masonry'},limit=40,list=[];
 const day=d=>new Date(d+'T12:00').toLocaleDateString(undefined,{dateStyle:'long'});
 const iso=d=>[d.getFullYear(),d.getMonth()+1,d.getDate()].map(n=>String(n).padStart(2,'0')).join('-');
+const moment=m=>new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'}).format(new Date(m.taken_at||m.taken_on+'T12:00'));
 const galleryClass=()=>({grid:'grid',masonry:'masonry',timeline:'timeline',polaroid:'polaroid'}[f.layout]||'masonry');
-const themes=[['strawberry','Strawberry Milk'],['lavender','Lavender Dreams'],['garden','Pastel Garden'],['midnight','Midnight Memories'],['peach','Peach Sorbet'],['ocean','Blueberry Cloud'],['lemon','Lemon Meringue'],['rose','Rosewater']];
+const palette=[['Pink','#bf5e7b'],['Coral','#d65f59'],['Peach','#d98561'],['Amber','#c0842f'],['Lemon','#aa8a27'],['Lime','#729a48'],['Leaf','#45875e'],['Mint','#3d927e'],['Teal','#328b9a'],['Sky','#4386ae'],['Ocean','#4d6daa'],['Periwinkle','#6d69ad'],['Violet','#845cb0'],['Plum','#995b91'],['Berry','#ae5478'],['Cocoa','#86614c']];
 const fonts=[['nunito','Nunito'],['fredoka','Fredoka'],['comfortaa','Comfortaa'],['baloo','Baloo 2'],['quicksand','Quicksand']];
 const layouts=[['masonry','Masonry'],['grid','Square grid'],['timeline','Timeline'],['polaroid','Polaroid wall']];
 
@@ -26,12 +27,36 @@ async function all(table,sel,order){let out=[];for(let i=0;;i+=1000){const d=awa
 async function load(){
   [M,T,Y]=await Promise.all([all('memories','*,memory_tags(tag_id)','id'),all('tags','*','name'),all('year_settings','*','year')]);
   const s=await run(sb.from('user_settings').select().maybeSingle());
-  document.documentElement.dataset.theme=s?.theme||'strawberry';
+  applyTheme(s?.theme_color||'#bf5e7b',s?.theme_mode||'light');
   document.documentElement.dataset.font=s?.font||'nunito';
   f.layout=layouts.some(([id])=>id===s?.gallery_layout)?s.gallery_layout:'masonry';
   render();
 }
 const saveSettings=updates=>run(sb.from('user_settings').upsert({user_id:uid,...updates}));
+function applyTheme(color,mode){
+  const hex=/^#[0-9a-f]{6}$/i.test(color)?color:'#bf5e7b';
+  const rgb=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255);
+  const max=Math.max(...rgb),min=Math.min(...rgb),delta=max-min;
+  let hue=0;
+  if(delta){if(max===rgb[0])hue=60*((rgb[1]-rgb[2])/delta%6);else if(max===rgb[1])hue=60*((rgb[2]-rgb[0])/delta+2);else hue=60*((rgb[0]-rgb[1])/delta+4)}
+  hue=(hue+360)%360;
+  const saturation=delta?delta/(1-Math.abs(2*((max+min)/2)-1)):0;
+  const sat=Math.round(Math.max(42,Math.min(82,saturation*100)));
+  const root=document.documentElement;
+  root.dataset.theme='custom';root.dataset.themeMode=mode==='dark'?'dark':'light';root.dataset.themeColor=hex;
+  root.style.colorScheme=root.dataset.themeMode;
+  const luminance=lightness=>{
+    const s=sat/100,c=(1-Math.abs(2*lightness/100-1))*s,x=c*(1-Math.abs((hue/60)%2-1)),m=lightness/100-c/2;
+    const rgb=hue<60?[c,x,0]:hue<120?[x,c,0]:hue<180?[0,c,x]:hue<240?[0,x,c]:hue<300?[x,0,c]:[c,0,x];
+    return rgb.map(v=>{v+=m;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4}).reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0);
+  };
+  let primaryLightness=42;
+  while(primaryLightness>18&&1.05/(luminance(primaryLightness)+.05)<4.5)primaryLightness-=2;
+  const vars=mode==='dark'
+    ?{bg:`hsl(${hue} 26% 12%)`,card:`hsl(${hue} 22% 19%)`,ink:`hsl(${hue} 25% 94%)`,pri:`hsl(${hue} ${sat}% 73%)`,acc:`hsl(${hue} 28% 34%)`,wash:`hsl(${hue} 25% 24%)`,priText:`hsl(${hue} 25% 14%)`}
+    :{bg:`hsl(${hue} 72% 97%)`,card:`hsl(${hue} 38% 99%)`,ink:`hsl(${hue} 24% 22%)`,pri:`hsl(${hue} ${sat}% ${primaryLightness}%)`,acc:`hsl(${hue} 50% 85%)`,wash:`hsl(${hue} 66% 94%)`,priText:'#fff'};
+  for(const[name,value]of Object.entries(vars))root.style.setProperty(`--${name==='priText'?'pri-text':name}`,value);
+}
 async function showApp(){
   uid=await run(sb.rpc('account_id'));
   if(!uid)throw Error('Could not open this backup. Restore it again with its recovery code.');
@@ -43,6 +68,12 @@ function showCode(c){
   $('#cp').onclick=guard(async()=>{await navigator.clipboard.writeText(c);say('Copied')});
   $('#dl').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([c]));a.download='pastel-pages-recovery-code.txt';a.click()};
   $('#x').onclick=()=>{delete dlg.dataset.lock;dlg.close()};dlg.dataset.lock=1;dlg.showModal();
+}
+function promptSwitchBackup(){
+  dlg.innerHTML=`<p class="eyebrow">Your current backup is safe</p><h2>Open another backup</h2><p>Enter that backup's recovery code. This one stays open unless the code is accepted.</p><input id="switch-code" autocomplete="off" autocapitalize="characters" placeholder="32-character recovery code"><div class="dialog-actions"><button id="switch-confirm">Open backup</button><button id="switch-cancel" class="soft">Keep current backup</button></div>`;
+  $('#switch-cancel').onclick=()=>dlg.close();
+  $('#switch-code').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();$('#switch-confirm').click()}};
+  dlg.showModal();$('#switch-code').focus();
 }
 let busy;
 const submit=async action=>{
@@ -94,9 +125,10 @@ async function add(files){
         const details=await collectDetails(file,i,files.length);if(!details){cancelled=true;break}
         say(`Saving ${i+1} of ${files.length}`,0);
         const x=await exifr.parse(file,['DateTimeOriginal']).catch(()=>null);
+        const taken=x?.DateTimeOriginal instanceof Date&&!isNaN(x.DateTimeOriginal)?x.DateTimeOriginal:new Date();
         const p=await put(file);let memoryId;
         try{
-          const data=await run(sb.from('memories').insert({...p,user_id:uid,caption:details.caption,taken_on:iso(x?.DateTimeOriginal instanceof Date&&!isNaN(x.DateTimeOriginal)?x.DateTimeOriginal:new Date())}).select('id').single());
+          const data=await run(sb.from('memories').insert({...p,user_id:uid,caption:details.caption,taken_on:iso(taken),taken_at:taken.toISOString()}).select('id').single());
           memoryId=data.id;
           if(details.tags.length)await run(sb.from('memory_tags').insert(details.tags.map(tag_id=>({memory_id:data.id,tag_id,user_id:uid}))));
         }catch(e){if(memoryId)await run(sb.from('memories').delete().eq('id',memoryId));await run(bucket().remove([p.path,p.thumb]));throw e}
@@ -107,9 +139,9 @@ async function add(files){
   }finally{adding=false}
 }
 
-const cards=a=>a.map(m=>`<figure tabindex="0" data-id="${m.id}"><img data-p="${m.thumb}" alt="${esc(m.caption||day(m.taken_on))}" loading="lazy"><figcaption>${esc(m.caption||day(m.taken_on))}</figcaption></figure>`).join('');
+const cards=a=>a.map(m=>`<figure tabindex="0" data-id="${m.id}"><img data-p="${m.thumb}" alt="${esc(m.caption||moment(m))}" loading="lazy"><figcaption>${m.caption?`<span class="memory-caption">${esc(m.caption)}</span>`:''}<time class="memory-date" datetime="${esc(m.taken_at||m.taken_on)}">${esc(moment(m))}</time></figcaption></figure>`).join('');
 const adder=`<div class="add-actions"><label class="btn">＋ Add from files<input type="file" accept="image/*" multiple hidden class="up"></label><label class="btn soft camera">📷 Take a photo<input type="file" accept="image/*" capture="environment" hidden class="up"></label></div>`;
-const sorted=()=>[...M].sort((a,b)=>(f.asc?1:-1)*(a.taken_on.localeCompare(b.taken_on)||a.uploaded_at.localeCompare(b.uploaded_at)));
+const sorted=()=>[...M].sort((a,b)=>(f.asc?1:-1)*(new Date(a.taken_at||a.taken_on+'T12:00').getTime()-new Date(b.taken_at||b.taken_on+'T12:00').getTime()||a.uploaded_at.localeCompare(b.uploaded_at)));
 const years=()=>[...new Set(M.map(m=>m.taken_on.slice(0,4)))].sort().reverse();
 const sel=(id,opts,v)=>`<select id="${id}">${opts.map(([k,n])=>`<option value="${k}" ${k===v?'selected':''}>${esc(n)}</option>`).join('')}</select>`;
 
@@ -132,7 +164,7 @@ function render(){
     main.innerHTML=`<h1>All Memories</h1><div class="filters"><input id="q" placeholder="Search caption or date" value="${esc(f.q)}"> ${sel('year',[['','All years'],...years().map(y=>[y,y])],f.year)} ${sel('month',[['','All months'],...Array.from({length:12},(_,i)=>[String(i+1).padStart(2,'0'),new Date(2000,i).toLocaleString(undefined,{month:'long'})])],f.month)} ${sel('tag',[['','All tags'],...T.map(t=>[t.id,t.name])],f.tag)} ${sel('asc',[['','Newest first'],['1','Oldest first']],f.asc?'1':'')} ${sel('layout',layouts,f.layout)}</div><div id="results"><div class="${galleryClass()}">${cards(list.slice(0,limit))}</div>${list.length>limit?'<button id="more">Show more</button>':list.length?'':'<p>No memories match.</p>'}</div>`;
   }else if(view==='Tags'){
     main.innerHTML=`<h1>Your little labels</h1><p class="page-intro">Make tags for the moments you want to find again.</p><section class="tag-manager"><h2>Create a tag</h2><div class="tag-create-row"><label for="tn">Tag name<input id="tn" placeholder="e.g. Sunday walks" maxlength="40"></label><label for="tc">Pick a color<input id="tc" type="color" value="#c9a7d8"></label><button id="addtag">＋ Create tag</button></div></section><div class="tag-list-heading"><h2>Your tags</h2><span>${T.length} ${T.length===1?'tag':'tags'}</span></div><div class="tag-list">${T.map(t=>`<article class="tag-edit-row" data-t="${t.id}"><span class="tag-swatch" style="--tag-color:${esc(t.color)}"></span><input class="name" aria-label="Tag name" value="${esc(t.name)}" maxlength="40"><input type="color" aria-label="Tag color" value="${esc(t.color)}"><button class="savetag soft">Save</button><button class="deltag remove-tag" aria-label="Delete ${esc(t.name)}">×</button></article>`).join('')||'<p class="empty-tags">Your tags will live here. Create one above to get started.</p>'}</div>`;
-  }else main.innerHTML=`<h1>Make it yours</h1><section class="settings-card"><h2>Color story</h2><label class="setting-row"><span>Choose a theme</span>${sel('theme',themes,document.documentElement.dataset.theme)}</label><label class="setting-row"><span>Choose your font</span>${sel('font',fonts,document.documentElement.dataset.font)}</label><label class="setting-row"><span>Gallery style</span>${sel('layout',layouts,f.layout)}</label></section><section class="settings-card"><h2>Cloud backup</h2><p>Your memories and photos are saved to Supabase. Keep your recovery code safe to restore them on another device.</p><button id="newcode">Replace recovery code</button><button class="soft" id="out">Switch backup</button></section>`;
+  }else main.innerHTML=`<h1>Make it yours</h1><section class="settings-card palette-card"><h2>Pick your color</h2><p>Choose a favorite shade. Pastel Pages will make a light or dark palette with readable text to match.</p><div class="palette-grid">${palette.map(([name,color])=>`<button class="palette-swatch ${document.documentElement.dataset.themeColor===color?'selected':''}" data-palette="${color}" style="--swatch:${color}" aria-label="${name}" aria-pressed="${document.documentElement.dataset.themeColor===color}" title="${name}"></button>`).join('')}</div><label class="custom-color" for="theme-color">Or choose any color<input id="theme-color" type="color" value="${document.documentElement.dataset.themeColor||'#bf5e7b'}"></label><div class="theme-mode" role="group" aria-label="Color tone"><button class="${document.documentElement.dataset.themeMode==='light'?'selected':''}" data-mode="light" aria-pressed="${document.documentElement.dataset.themeMode==='light'}">☀ Light</button><button class="${document.documentElement.dataset.themeMode==='dark'?'selected':''}" data-mode="dark" aria-pressed="${document.documentElement.dataset.themeMode==='dark'}">☾ Dark</button></div></section><section class="settings-card"><h2>More little details</h2><label class="setting-row"><span>Choose your font</span>${sel('font',fonts,document.documentElement.dataset.font)}</label><label class="setting-row"><span>Gallery style</span>${sel('layout',layouts,f.layout)}</label></section><section class="settings-card"><h2>Cloud backup</h2><p>Your memories and photos are saved to Supabase. Keep your recovery code safe to restore them on another device.</p><button id="newcode">Replace recovery code</button><button class="soft" id="out">Switch to another backup</button><p class="setting-hint">Your current backup stays open unless the other backup's recovery code works.</p></section>`;
   sign();
 }
 const signedUrls=new Map();
@@ -154,14 +186,16 @@ async function sign(){
 async function open(id){
   const m=list.find(x=>x.id===id);if(!m)return;
   const u=(await run(bucket().createSignedUrl(m.path,3600))).signedUrl;
-  dlg.innerHTML=`<img src="${u}" alt=""><label class="field-label" for="cap">Caption</label><textarea id="cap" placeholder="Add a little story..." maxlength="4000">${esc(m.caption)}</textarea><div class="memory-details-grid"><label class="field-label" for="date">Date<input id="date" type="date" value="${m.taken_on}"></label><section class="dialog-tag-section"><h3>Tags <span>choose any</span></h3><div class="tag-choices">${T.map(t=>`<label class="tag-choice"><input type="checkbox" value="${t.id}" ${m.memory_tags.some(x=>x.tag_id===t.id)?'checked':''}><span style="--tag:${esc(t.color)}">${esc(t.name)}</span></label>`).join('')||'<p>No tags yet. Add some from Tags.</p>'}</div></section></div><div class="dialog-actions memory-actions"><div class="memory-navigation"><button id="prev" class="soft">← Previous</button><button id="next" class="soft">Next →</button></div><div class="memory-tools"><button class="soft" id="x">Close</button><label class="btn soft">Replace photo<input id="rep" type="file" accept="image/*" hidden></label><button class="remove-tag" id="del">Delete memory</button><button id="save">Save changes</button></div></div>`;
+  dlg.innerHTML=`<img src="${u}" alt=""><p class="memory-timestamp">${esc(moment(m))}</p><label class="field-label" for="cap">Description</label><textarea id="cap" placeholder="Add a little story..." maxlength="4000">${esc(m.caption)}</textarea><div class="memory-details-grid"><label class="field-label" for="date">Date<input id="date" type="date" value="${m.taken_on}"></label><section class="dialog-tag-section"><h3>Tags <span>choose any</span></h3><div class="tag-choices">${T.map(t=>`<label class="tag-choice"><input type="checkbox" value="${t.id}" ${m.memory_tags.some(x=>x.tag_id===t.id)?'checked':''}><span style="--tag:${esc(t.color)}">${esc(t.name)}</span></label>`).join('')||'<p>No tags yet. Add some from Tags.</p>'}</div></section></div><div class="dialog-actions memory-actions"><div class="memory-navigation"><button id="prev" class="soft">← Previous</button><button id="next" class="soft">Next →</button></div><div class="memory-tools"><button class="soft" id="x">Close</button><label class="btn soft">Replace photo<input id="rep" type="file" accept="image/*" hidden></label><button class="remove-tag" id="del">Delete memory</button><button id="save">Save changes</button></div></div>`;
   const step=n=>guard(open)(list[(list.indexOf(m)+n+list.length)%list.length].id);
   dlg.step=step;$('#prev').onclick=()=>step(-1);$('#next').onclick=()=>step(1);$('#x').onclick=()=>dlg.close();
   const done=async()=>{dlg.close();await load();say('Saved')};
   $('#save').onclick=guard(async()=>{
     if(!$('#date').value)throw Error('Choose a date.');
+    const oldMoment=new Date(m.taken_at||m.taken_on+'T12:00'),time=[oldMoment.getHours(),oldMoment.getMinutes(),oldMoment.getSeconds()].map(n=>String(n).padStart(2,'0')).join(':');
+    const takenAt=new Date(`${$('#date').value}T${time}`);
     const ids=[...dlg.querySelectorAll(':checked')].map(c=>c.value),old=m.memory_tags.map(t=>t.tag_id);
-    await run(sb.from('memories').update({caption:$('#cap').value,taken_on:$('#date').value}).eq('id',id));
+    await run(sb.from('memories').update({caption:$('#cap').value,taken_on:$('#date').value,taken_at:takenAt.toISOString()}).eq('id',id));
     if(ids.length)await run(sb.from('memory_tags').upsert(ids.map(tag_id=>({memory_id:id,tag_id,user_id:uid}))));
     const gone=old.filter(t=>!ids.includes(t));if(gone.length)await run(sb.from('memory_tags').delete().eq('memory_id',id).in('tag_id',gone));
     await done();
@@ -191,13 +225,21 @@ document.addEventListener('click',guard(async e=>{
   if(t.dataset.v){view=t.dataset.v;f.year='';f.month='';limit=40;go()}
   else if(t.dataset.y){view='Year';f.year=t.dataset.y;f.asc=false;go()}
   else if(t.dataset.id)await open(t.dataset.id);
+  else if(t.dataset.palette){await saveSettings({theme_color:t.dataset.palette});applyTheme(t.dataset.palette,document.documentElement.dataset.themeMode);render()}
+  else if(t.dataset.mode){await saveSettings({theme_mode:t.dataset.mode});applyTheme(document.documentElement.dataset.themeColor,t.dataset.mode);render()}
   else if(t.id==='more'){limit+=40;render()}
+  else if(t.id==='switch-confirm'){
+    const code=$('#switch-code').value.trim();
+    if(!code)throw Error('Enter the other backup’s recovery code.');
+    if(!await run(sb.rpc('claim_code',{input_code:code})))throw Error('That recovery code did not match. Your current backup is still open.');
+    dlg.close();await showApp();say('Backup switched ✨');
+  }
   else if(t.id==='saveintro'){await run(sb.from('year_settings').upsert({user_id:uid,year:+f.year,intro:$('#intro').value}));await load();say('Saved')}
   else if(t.id==='addtag'){const name=$('#tn').value.trim();if(!name)throw Error('Give your tag a name first.');await run(sb.from('tags').insert({user_id:uid,name,color:$('#tc').value}));await load();say('Tag added ✨')}
   else if(t.classList.contains('savetag')){const[n,c]=t.parentNode.querySelectorAll('input');if(!n.value.trim())throw Error('A tag name cannot be empty.');await run(sb.from('tags').update({name:n.value.trim(),color:c.value}).eq('id',row));await load();say('Tag saved ✨')}
   else if(t.classList.contains('deltag')&&confirm('Delete this tag? Your photos stay.')){await run(sb.from('tags').delete().eq('id',row));await load()}
   else if(t.id==='newcode'&&confirm('Your old code will stop working.'))showCode(await run(sb.rpc('issue_code')));
-  else if(t.id==='out'){await run(sb.auth.signOut());location.reload()}
+  else if(t.id==='out')promptSwitchBackup();
 }));
 main.addEventListener('input',e=>{
   if(e.target.id!=='q')return;f.q=e.target.value;limit=40;list=found();
@@ -206,7 +248,7 @@ main.addEventListener('input',e=>{
 main.addEventListener('change',guard(async e=>{
   const t=e.target;
   if(t.classList.contains('up')){const files=[...t.files];t.value='';await add(files)}
-  else if(t.id==='theme'){await saveSettings({theme:t.value});document.documentElement.dataset.theme=t.value}
+  else if(t.id==='theme-color'){await saveSettings({theme_color:t.value});applyTheme(t.value,document.documentElement.dataset.themeMode)}
   else if(t.id==='font'){await saveSettings({font:t.value});document.documentElement.dataset.font=t.value}
   else if(t.id==='layout'){f.layout=t.value;limit=40;await saveSettings({gallery_layout:t.value});render()}
   else if(['year','month','tag','asc'].includes(t.id)){f[t.id]=t.id==='asc'?!!t.value:t.value;limit=40;render()}

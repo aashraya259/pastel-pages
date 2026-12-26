@@ -37,9 +37,14 @@ create table if not exists public.memories(
   thumb text not null,
   caption text not null default '' check(length(caption)<=4000),
   taken_on date not null,
+  taken_at timestamptz not null default now(),
   uploaded_at timestamptz not null default now(),
   unique(id,user_id)
 );
+alter table public.memories add column if not exists taken_at timestamptz;
+update public.memories set taken_at=uploaded_at where taken_at is null;
+alter table public.memories alter column taken_at set default now();
+alter table public.memories alter column taken_at set not null;
 create table if not exists public.tags(
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null default auth.uid() references auth.users on delete cascade,
@@ -60,10 +65,29 @@ create table if not exists public.user_settings(
   user_id uuid primary key default auth.uid() references auth.users on delete cascade,
   theme text not null default 'strawberry',
   font text not null default 'nunito',
-  gallery_layout text not null default 'masonry'
+  gallery_layout text not null default 'masonry',
+  theme_color text not null default '#bd6483',
+  theme_mode text not null default 'light'
 );
 alter table public.user_settings add column if not exists font text not null default 'nunito';
 alter table public.user_settings add column if not exists gallery_layout text not null default 'masonry';
+alter table public.user_settings add column if not exists theme_color text;
+update public.user_settings set theme_color=case theme
+  when 'lavender' then '#826bc2'
+  when 'garden' then '#648c65'
+  when 'midnight' then '#e2a8c6'
+  when 'peach' then '#de8e70'
+  when 'ocean' then '#5798b5'
+  when 'lemon' then '#c49c37'
+  when 'rose' then '#c95d79'
+  else '#bd6483'
+end where theme_color is null;
+alter table public.user_settings alter column theme_color set default '#bd6483';
+alter table public.user_settings alter column theme_color set not null;
+alter table public.user_settings add column if not exists theme_mode text;
+update public.user_settings set theme_mode=case when theme='midnight' then 'dark' else 'light' end where theme_mode is null;
+alter table public.user_settings alter column theme_mode set default 'light';
+alter table public.user_settings alter column theme_mode set not null;
 create table if not exists public.year_settings(
   user_id uuid default auth.uid() references auth.users on delete cascade,
   year int,
