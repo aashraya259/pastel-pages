@@ -15,6 +15,7 @@ const explain=e=>{
 const guard=f=>async(...a)=>{try{await f(...a)}catch(e){say(explain(e),8000)}};
 const bucket=()=>sb.storage.from('photos');
 let uid,M=[],T=[],Y=[],view='Home',f={q:'',tag:'',month:'',year:'',asc:false,layout:'masonry'},limit=40,list=[];
+let archiveMonth='',archiveYear='',cameraStream;
 const day=d=>new Date(d+'T12:00').toLocaleDateString(undefined,{dateStyle:'long'});
 const iso=d=>[d.getFullYear(),d.getMonth()+1,d.getDate()].map(n=>String(n).padStart(2,'0')).join('-');
 const moment=m=>`${new Intl.DateTimeFormat(undefined,{dateStyle:'medium'}).format(new Date(m.taken_on+'T12:00'))} · ${new Intl.DateTimeFormat(undefined,{timeStyle:'short'}).format(new Date(m.taken_at||m.uploaded_at||m.taken_on+'T12:00'))}`;
@@ -160,6 +161,71 @@ function collectDetails(file,index,total){
     dlg.showModal();$('#newcaption').focus();
   });
 }
+function stopCamera(){
+  cameraStream?.getTracks().forEach(track=>track.stop());
+  cameraStream=null;
+}
+async function openCamera(){
+  if(!navigator.mediaDevices?.getUserMedia)throw Error('Camera access is not available here. Open Pastel Pages in a secure browser context and try again.');
+  dlg.innerHTML='<p class="eyebrow">Take a photo</p><h2>Requesting camera access…</h2><p>Allow camera permission when your browser asks.</p><button id="cancel-camera" class="soft">Cancel</button>';
+  dlg.showModal();
+  $('#cancel-camera').onclick=()=>dlg.close();
+  try{
+    cameraStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
+    if(!dlg.open){stopCamera();return}
+    dlg.innerHTML='<p class="eyebrow">Take a photo</p><h2>Ready when you are</h2><video id="camera-preview" autoplay playsinline muted></video><div class="dialog-actions"><button id="capture-photo">Take photo</button><button id="cancel-camera" class="soft">Cancel</button></div>';
+    $('#camera-preview').srcObject=cameraStream;
+    $('#cancel-camera').onclick=()=>dlg.close();
+    $('#capture-photo').onclick=guard(async()=>{
+      const video=$('#camera-preview');
+      if(!video.videoWidth||!video.videoHeight)throw Error('The camera is still starting. Try again in a moment.');
+      const canvas=document.createElement('canvas');
+      canvas.width=video.videoWidth;canvas.height=video.videoHeight;
+      canvas.getContext('2d').drawImage(video,0,0);
+      const blob=await new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(Error('Could not capture this photo.')),'image/jpeg',.92));
+      const file=new File([blob],`camera-${Date.now()}.jpg`,{type:'image/jpeg'});
+      stopCamera();dlg.close();await add([file]);
+    });
+  }catch(e){
+    if(dlg.open)dlg.close();
+    if(e?.name==='NotAllowedError'||e?.name==='PermissionDeniedError')throw Error('Camera permission was denied. Allow camera access in your browser or Android app settings, then try again.');
+    if(e?.name==='NotFoundError'||e?.name==='DevicesNotFoundError')throw Error('No camera was found on this device.');
+    throw e;
+  }
+}
+const archiveFilename=m=>{
+  const time=new Date(m.taken_at||m.uploaded_at||m.taken_on+'T12:00');
+  const clock=[time.getHours(),time.getMinutes(),time.getSeconds()].map(n=>String(n).padStart(2,'0')).join('');
+  const extension=m.path.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase()||'jpg';
+  return`${m.taken_on}_${clock}_${m.id}.${extension}`;
+};
+const csvCell=value=>`"${String(value??'').replace(/"/g,'""')}"`;
+async function downloadMonthArchive(){
+  if(!archiveYear||!archiveMonth)throw Error('Choose both a month and a year.');
+  if(!window.JSZip)throw Error('ZIP support did not load. Check your connection and try again.');
+  const key=`${archiveYear}-${archiveMonth}`;
+  const memories=sorted().filter(m=>m.taken_on.startsWith(key));
+  if(!memories.length)throw Error('There are no memories saved for that month.');
+  say(`Preparing ${memories.length} ${memories.length===1?'photo':'photos'}…`,0);
+  const zip=new JSZip(),rows=[['Image','Description','Date','Time']];
+  for(const memory of memories){
+    const filename=archiveFilename(memory);
+    const {signedUrl}=await run(bucket().createSignedUrl(memory.path,3600));
+    const response=await fetch(signedUrl);
+    if(!response.ok)throw Error(`Could not download ${filename} (${response.status}).`);
+    zip.file(filename,await response.blob());
+    const time=new Date(memory.taken_at||memory.uploaded_at||memory.taken_on+'T12:00');
+    const date=memory.taken_on,timeText=new Intl.DateTimeFormat(undefined,{timeStyle:'short'}).format(time);
+    rows.push([filename,memory.caption,date,timeText]);
+    zip.file(`${filename}.txt`,`Description: ${memory.caption||''}\nDate: ${date}\nTime: ${timeText}\n`);
+  }
+  zip.file('manifest.csv',rows.map(row=>row.map(csvCell).join(',')).join('\r\n'));
+  const blob=await zip.generateAsync({type:'blob'});
+  const url=URL.createObjectURL(blob),a=document.createElement('a');
+  a.href=url;a.download=`pastel-pages-${key}.zip`;a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+  say(`Downloaded ${memories.length} ${memories.length===1?'memory':'memories'} ✨`);
+}
 const closeDialog=()=>{dlg.step=null;document.body.append(box);if(history.state?.dlg)history.back()};
 let adding;
 async function add(files){
@@ -188,7 +254,7 @@ async function add(files){
 }
 
 const cards=a=>a.map(m=>`<figure tabindex="0" data-id="${m.id}"><img data-p="${m.thumb}" alt="${esc(m.caption||moment(m))}" loading="lazy"><figcaption>${m.caption?`<span class="memory-caption">${esc(m.caption)}</span>`:''}<time class="memory-date" datetime="${esc(m.taken_at||m.taken_on)}">${esc(moment(m))}</time></figcaption></figure>`).join('');
-const adder=`<div class="add-actions"><label class="btn">＋ Add from files<input type="file" accept="image/*" multiple hidden class="up"></label><label class="btn soft camera">📷 Take a photo<input type="file" accept="image/*" capture="environment" hidden class="up"></label></div>`;
+const adder=`<div class="add-actions"><label class="btn">＋ Add from files<input type="file" accept="image/*" multiple hidden class="up"></label><button type="button" class="btn soft camera" data-camera>📷 Take a photo</button></div>`;
 const sorted=()=>[...M].sort((a,b)=>(f.asc?1:-1)*(a.taken_on.localeCompare(b.taken_on)||new Date(a.taken_at||a.uploaded_at).getTime()-new Date(b.taken_at||b.uploaded_at).getTime()));
 const years=()=>[...new Set(M.map(m=>m.taken_on.slice(0,4)))].sort().reverse();
 const sel=(id,opts,v)=>`<select id="${id}">${opts.map(([k,n])=>`<option value="${k}" ${k===v?'selected':''}>${esc(n)}</option>`).join('')}</select>`;
@@ -209,10 +275,13 @@ function render(){
     main.innerHTML=`<h1>My little life in ${f.year}.</h1><p>${list.length} memories across ${months.length} active months</p><textarea id="intro" placeholder="Write an introduction for this year">${esc(Y.find(y=>y.year==f.year)?.intro||'')}</textarea><button id="saveintro">Save introduction</button>`+months.map(k=>`<h2>${new Date(k+'-15').toLocaleString(undefined,{month:'long'})}</h2><div class="${galleryClass()}">${cards(list.filter(m=>m.taken_on.startsWith(k)))}</div>`).join('');
   }else if(view==='All Memories'){
     list=found();
-    main.innerHTML=`<h1>All Memories</h1><div class="filters"><input id="q" placeholder="Search caption or date" value="${esc(f.q)}"> ${sel('year',[['','All years'],...years().map(y=>[y,y])],f.year)} ${sel('month',[['','All months'],...Array.from({length:12},(_,i)=>[String(i+1).padStart(2,'0'),new Date(2000,i).toLocaleString(undefined,{month:'long'})])],f.month)} ${sel('tag',[['','All tags'],...T.map(t=>[t.id,t.name])],f.tag)} ${sel('asc',[['','Newest first'],['1','Oldest first']],f.asc?'1':'')} ${sel('layout',layouts,f.layout)}</div><div id="results"><div class="${galleryClass()}">${cards(list.slice(0,limit))}</div>${list.length>limit?'<button id="more">Show more</button>':list.length?'':'<p>No memories match.</p>'}</div>`;
+    const archiveYears=years();
+    if(!archiveYears.includes(archiveYear)){archiveYear=archiveYears[0]||'';archiveMonth=''}
+    const archiveMonths=Array.from({length:12},(_,i)=>[String(i+1).padStart(2,'0'),new Date(2000,i).toLocaleString(undefined,{month:'long'})]);
+    main.innerHTML=`<h1>All Memories</h1><section class="settings-card archive-card"><h2>Download a month as ZIP</h2><p>Photos include a description, date, and time, plus a manifest.csv.</p><div class="archive-controls">${sel('archive-month',[['','Choose month'],...archiveMonths],archiveMonth)}${sel('archive-year',[['','Choose year'],...archiveYears.map(y=>[y,y])],archiveYear)}<button id="download-archive" ${archiveYears.length?'':'disabled'}>Download ZIP</button></div></section><div class="filters"><input id="q" placeholder="Search caption or date" value="${esc(f.q)}"> ${sel('year',[['','All years'],...years().map(y=>[y,y])],f.year)} ${sel('month',[['','All months'],...Array.from({length:12},(_,i)=>[String(i+1).padStart(2,'0'),new Date(2000,i).toLocaleString(undefined,{month:'long'})])],f.month)} ${sel('tag',[['','All tags'],...T.map(t=>[t.id,t.name])],f.tag)} ${sel('asc',[['','Newest first'],['1','Oldest first']],f.asc?'1':'')} ${sel('layout',layouts,f.layout)}</div><div id="results"><div class="${galleryClass()}">${cards(list.slice(0,limit))}</div>${list.length>limit?'<button id="more">Show more</button>':list.length?'':'<p>No memories match.</p>'}</div>`;
   }else if(view==='Tags'){
     main.innerHTML=`<h1>Your little labels</h1><p class="page-intro">Make tags for the moments you want to find again.</p><section class="tag-manager"><h2>Create a tag</h2><div class="tag-create-row"><label for="tn">Tag name<input id="tn" placeholder="e.g. Sunday walks" maxlength="40"></label><label for="tc">Pick a color<input id="tc" type="color" value="#c9a7d8"></label><button id="addtag">＋ Create tag</button></div></section><div class="tag-list-heading"><h2>Your tags</h2><span id="tag-count">${T.length} ${T.length===1?'tag':'tags'}</span></div><input id="tag-search" type="search" placeholder="Search your tags…" autocomplete="off"><div class="tag-list">${T.map(t=>`<article class="tag-edit-row" data-t="${t.id}"><span class="tag-swatch" style="--tag-color:${esc(t.color)}"></span><input class="name" aria-label="Tag name" value="${esc(t.name)}" maxlength="40"><input type="color" aria-label="Tag color" value="${esc(t.color)}"><button class="tag-filter-button soft" data-tagfilter="${t.id}">See photos</button><button class="savetag soft">Save</button><button class="deltag remove-tag" aria-label="Delete ${esc(t.name)}">×</button></article>`).join('')||'<p class="empty-tags" id="tag-empty-state">Your tags will live here. Create one above to get started.</p>'}<p class="empty-tags" id="tag-no-results" hidden>No tags match that search.</p></div>`;
-  }else main.innerHTML=`<h1>Make it yours</h1><section class="settings-card palette-card"><h2>Pick your color</h2><p>Choose a favorite shade. Pastel Pages will make a light or dark palette with readable text to match.</p><div class="palette-grid">${palette.map(([name,color])=>`<button class="palette-swatch ${document.documentElement.dataset.themeColor===color?'selected':''}" data-palette="${color}" style="--swatch:${color}" aria-label="${name}" aria-pressed="${document.documentElement.dataset.themeColor===color}" title="${name}"></button>`).join('')}</div><label class="custom-color" for="theme-color">Or choose any color<input id="theme-color" type="color" value="${document.documentElement.dataset.themeColor||'#bf5e7b'}"></label><div class="theme-mode" role="group" aria-label="Color tone"><button class="${document.documentElement.dataset.themeMode==='light'?'selected':''}" data-mode="light" aria-pressed="${document.documentElement.dataset.themeMode==='light'}">☀ Light</button><button class="${document.documentElement.dataset.themeMode==='dark'?'selected':''}" data-mode="dark" aria-pressed="${document.documentElement.dataset.themeMode==='dark'}">☾ Dark</button></div></section><section class="settings-card"><h2>More little details</h2><label class="setting-row"><span>Choose your font</span>${sel('font',fonts,document.documentElement.dataset.font)}</label><label class="setting-row"><span>Gallery style</span>${sel('layout',layouts,f.layout)}</label></section><section class="settings-card"><h2>Cloud backup</h2><p>Your memories and photos are saved to Supabase. Keep your recovery code safe to restore them on another device.</p><button id="newcode">Replace recovery code</button><button class="soft" id="out">Switch to another backup</button><p class="setting-hint">Your current backup stays open unless the other backup's recovery code works.</p></section>`;
+  }else main.innerHTML=`<h1>Make it yours</h1><section class="settings-card palette-card"><h2>Pick your color theme</h2><p>Choose a shade, then switch between light and dark themes. Your choice is saved to your backup.</p><div class="palette-grid">${palette.map(([name,color])=>`<button class="palette-swatch ${document.documentElement.dataset.themeColor===color?'selected':''}" data-palette="${color}" style="--swatch:${color}" aria-label="${name}" aria-pressed="${document.documentElement.dataset.themeColor===color}" title="${name}"></button>`).join('')}</div><label class="custom-color" for="theme-color">Or choose any color<input id="theme-color" type="color" value="${document.documentElement.dataset.themeColor||'#bf5e7b'}"></label><div class="theme-mode" role="group" aria-label="Color theme"><button class="${document.documentElement.dataset.themeMode==='light'?'selected':''}" data-mode="light" aria-pressed="${document.documentElement.dataset.themeMode==='light'}">☀ Light</button><button class="${document.documentElement.dataset.themeMode==='dark'?'selected':''}" data-mode="dark" aria-pressed="${document.documentElement.dataset.themeMode==='dark'}">☾ Dark</button></div></section><section class="settings-card"><h2>More little details</h2><label class="setting-row"><span>Choose your font</span>${sel('font',fonts,document.documentElement.dataset.font)}</label><label class="setting-row"><span>Gallery style</span>${sel('layout',layouts,f.layout)}</label></section><section class="settings-card"><h2>Cloud backup</h2><p>Your memories and photos are saved to Supabase. Keep your recovery code safe to restore them on another device.</p><button id="newcode">Replace recovery code</button><button class="soft" id="out">Switch to another backup</button><p class="setting-hint">Your current backup stays open unless the other backup's recovery code works.</p></section>`;
   sign();
 }
 const signedUrls=new Map();
@@ -257,7 +326,7 @@ async function open(id){
 document.addEventListener('keydown',e=>{if(dlg.open&&dlg.step&&!e.target.matches('input,textarea')){if(e.key==='ArrowLeft')dlg.step(-1);if(e.key==='ArrowRight')dlg.step(1)}if(e.key==='Enter'&&e.target.matches('figure'))guard(open)(e.target.dataset.id)});
 let x0;dlg.ontouchstart=e=>x0=e.target.tagName==='IMG'?e.touches[0].clientX:null;
 dlg.ontouchend=e=>{const d=e.changedTouches[0].clientX-x0;if(x0!=null&&Math.abs(d)>60)dlg.step?.(d<0?1:-1)};
-dlg.onclose=()=>{dlg.step=null;document.body.append(box);if(history.state?.dlg)history.back()};
+dlg.onclose=()=>{stopCamera();dlg.step=null;document.body.append(box);if(history.state?.dlg)history.back()};
 dlg.oncancel=e=>{if(dlg.dataset.lock)e.preventDefault()};
 onpopstate=e=>{
   if(dlg.open){if(!dlg.dataset.lock)dlg.close();return}
@@ -272,7 +341,9 @@ ondrop=e=>{e.preventDefault();const a=[...e.dataTransfer.files].filter(x=>x.type
 
 document.addEventListener('click',guard(async e=>{
   const t=e.target.closest('button,figure');if(!t)return;const row=t.closest('[data-t]')?.dataset.t;
-  if(t.dataset.v){view=t.dataset.v;f.year='';f.month='';limit=40;go()}
+  if(t.dataset.camera)await openCamera();
+  else if(t.id==='download-archive')await downloadMonthArchive();
+  else if(t.dataset.v){view=t.dataset.v;f.year='';f.month='';limit=40;go()}
   else if(t.dataset.y){view='Year';f.year=t.dataset.y;f.asc=false;go()}
   else if(t.dataset.tagfilter){view='All Memories';f.tag=t.dataset.tagfilter;f.q='';f.year='';f.month='';limit=40;go()}
   else if(t.dataset.id)await open(t.dataset.id);
@@ -308,6 +379,8 @@ main.addEventListener('input',e=>{
 main.addEventListener('change',guard(async e=>{
   const t=e.target;
   if(t.classList.contains('up')){const files=[...t.files];t.value='';await add(files)}
+  else if(t.id==='archive-month'){archiveMonth=t.value}
+  else if(t.id==='archive-year'){archiveYear=t.value}
   else if(t.id==='theme-color'){await saveSettings({theme_color:t.value});applyTheme(t.value,document.documentElement.dataset.themeMode)}
   else if(t.id==='font'){await saveSettings({font:t.value});document.documentElement.dataset.font=t.value}
   else if(t.id==='layout'){f.layout=t.value;limit=40;await saveSettings({gallery_layout:t.value});render()}

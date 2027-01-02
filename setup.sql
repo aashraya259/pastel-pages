@@ -69,7 +69,7 @@ create table if not exists public.user_settings(
   theme_color text not null default '#bd6483',
   theme_mode text not null default 'light'
 );
-alter table public.user_settings add column if not exists font text not null default 'nunito';
+alter table public.usenr_settings add column if not exists font text not null default 'nunito';
 alter table public.user_settings add column if not exists gallery_layout text not null default 'masonry';
 alter table public.user_settings add column if not exists theme_color text;
 update public.user_settings set theme_color=case theme
